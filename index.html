@@ -1576,6 +1576,7 @@ const ARRIVE_XLSX = (function(){
     if(typeof v==='number' && !isFinite(v)) v = null; // NaN/Infinity would corrupt the file
     if(v===null||v===undefined||v===''){ setCell(cell, 'لا توجد بيانات', {...base, color:c.gray, size:9}); return; }
     if(typeof v === 'string'){ setCell(cell, v, {...base, color:c.gray, size:9}); return; }
+    if(kind==='days'){ setCell(cell, Math.round(v*10)/10, {...base, fmt:'0.0'}); return; }
     if(kind==='rate'){
       const st = tagToStatus(mgmtStatusTag(v, tag), c);
       setCell(cell, v/100, {...base, fmt:PCT, bold:!!st, color:st?st.fg:c.navy, fill:st?st.bg:undefined});
@@ -1603,6 +1604,7 @@ const ARRIVE_XLSX = (function(){
     {label:'نسبة الرفض', kind:'rate', tag:'reject', get:r=>r.rejectRate, tot:s=>s.rejectRate},
     {label:'نسبة قيد التشغيل', kind:'rate', tag:'inprogress', get:r=>r.inProgressRate, tot:s=>(s.totalVolume>0 && s.pending!=null) ? s.pending/s.totalVolume*100 : null},
     {label:'SLA % (للتسليمات)', kind:'rate', tag:'sla', get:r=>r.slaPct, tot:s=>s.slaPct},
+    {label:'متوسط مدة التسليم (يوم)', kind:'days', get:r=>r.avgDays, tot:s=>s.avgDays},
   ];
 
   // One table per entity: title band (name) · header (المؤشر + months + period total) · KPI rows · 2 spacer rows.
@@ -1643,14 +1645,14 @@ const ARRIVE_XLSX = (function(){
   // Customers below the minimum-volume threshold: one flat, filterable table (all of them kept, none dropped)
   function flatCustomerSheet(wb, entries, c){
     const ws = newSheet(wb, 'عملاء بحجم أقل', c.gray, c);
-    const heads = ['العميل','إجمالي الشحنات','تم التسليم','نسبة التسليم','المرتجعات','نسبة المرتجعات','الرفض','نسبة الرفض','قيد التشغيل','SLA %'];
+    const heads = ['العميل','إجمالي الشحنات','تم التسليم','نسبة التسليم','المرتجعات','نسبة المرتجعات','الرفض','نسبة الرفض','قيد التشغيل','SLA %','متوسط مدة التسليم (يوم)'];
     ws.getColumn(1).width = 38; for(let i=2;i<=heads.length;i++) ws.getColumn(i).width = 13;
     titleBand(ws, 1, 'عملاء أقل من الحد الأدنى للحجم — جدول موحّد (الفترة كاملة)', heads.length, c);
     headRow(ws, 3, heads, c);
     entries.forEach((e,i)=>{
       const s = e.stats, row = 4+i;
       setCell(ws.getCell(row,1), mgmtCleanEntityName(e.name), {h:'right', color:c.navy, border:border(c.g200), fill:i%2?c.g50:undefined});
-      [[s.totalVolume,'count'],[s.delivered,'count'],[s.deliveryRate,'rate','delivery'],[s.returned,'count'],[s.returnRate,'rate','return'],[s.rejected,'count'],[s.rejectRate,'rate','reject'],[s.pending,'count'],[s.slaPct,'rate','sla']]
+      [[s.totalVolume,'count'],[s.delivered,'count'],[s.deliveryRate,'rate','delivery'],[s.returned,'count'],[s.returnRate,'rate','return'],[s.rejected,'count'],[s.rejectRate,'rate','reject'],[s.pending,'count'],[s.slaPct,'rate','sla'],[s.avgDays,'days']]
         .forEach((x,j)=> valueCell(ws.getCell(row,j+2), x[0], x[1], x[2], c));
     });
     ws.autoFilter = { from:{row:3,column:1}, to:{row:3+entries.length, column:heads.length} };
@@ -1689,13 +1691,14 @@ const ARRIVE_XLSX = (function(){
         row('الرفض', overall.rejected, overall.rejectedRate, 'reject'),
         row('قيد التشغيل', overall.pending, overall.inProgressRate, 'inprogress'),
         [ {v:'SLA', bold:true}, {v:'—', color:c.gray}, overall.slaAchievement!=null ? (()=>{const s=st(overall.slaAchievement,'sla'); return {v:overall.slaAchievement/100, fmt:PCT, bold:true, color:s?s.fg:c.navy, fill:s?s.bg:undefined};})() : {v:'—'}, (()=>{const s=st(overall.slaAchievement,'sla'); return s?{v:s.txt,bold:true,color:s.fg,fill:s.bg}:{v:'—',color:c.gray};})() ],
+        [ {v:'متوسط مدة التسليم (يوم)', bold:true}, {v:overall.avgDays!=null ? Math.round(overall.avgDays*10)/10 : '—', fmt:'0.0', color:overall.avgDays!=null?c.navy:c.gray}, {v:'—', color:c.gray}, {v:'—', color:c.gray} ],
       ], c, [26,16,14,18]);
     }
 
     // 2) الأداء الشهري (months as rows) + summary row
     {
       const ws = newSheet(wb, 'الأداء الشهري', c.blue, c);
-      const heads = ['الشهر','إجمالي الشحنات','تم التسليم','نسبة التسليم','المرتجعات','نسبة المرتجعات','الرفض','نسبة الرفض','قيد التشغيل','نسبة قيد التشغيل','SLA %'];
+      const heads = ['الشهر','إجمالي الشحنات','تم التسليم','نسبة التسليم','المرتجعات','نسبة المرتجعات','الرفض','نسبة الرفض','قيد التشغيل','نسبة قيد التشغيل','SLA %','متوسط مدة التسليم (يوم)'];
       titleBand(ws, 1, 'الأداء الشهري', heads.length, c);
       headRow(ws, 3, heads, c);
       ws.getColumn(1).width = 14; for(let i=2;i<=heads.length;i++) ws.getColumn(i).width = 13;
@@ -1703,7 +1706,7 @@ const ARRIVE_XLSX = (function(){
       const put = (label, k, ipr, bold)=>{
         setCell(ws.getCell(r,1), label, {h:'right', bold:true, color:c.navy, border:border(c.g200), fill:bold?c.light:undefined});
         if(!k){ for(let j=2;j<=heads.length;j++) setCell(ws.getCell(r,j), j===2?'لا توجد بيانات':'', {color:c.gray, size:9, border:border(c.g200)}); r++; return; }
-        const items = [[k.total,'count'],[k.delivered,'count'],[k.deliveryRate,'rate','delivery'],[k.returned,'count'],[k.returnRate,'rate','return'],[k.rejected,'count'],[k.rejectedRate,'rate','reject'],[k.pending||0,'count'],[ipr,'rate','inprogress'],[k.slaAchievement,'rate','sla']];
+        const items = [[k.total,'count'],[k.delivered,'count'],[k.deliveryRate,'rate','delivery'],[k.returned,'count'],[k.returnRate,'rate','return'],[k.rejected,'count'],[k.rejectedRate,'rate','reject'],[k.pending||0,'count'],[ipr,'rate','inprogress'],[k.slaAchievement,'rate','sla'],[k.avgDays,'days']];
         items.forEach((x,j)=>{ valueCell(ws.getCell(r,j+2), x[0], x[1], x[2], c); if(bold){ const cell=ws.getCell(r,j+2); cell.font={...cell.font,bold:true}; } });
         r++;
       };
@@ -4201,7 +4204,7 @@ function mgmtRenderMonthlyPerformanceTable(months){
 // overall period total (sum counts, then recompute rates) — mathematically
 // equivalent to computeKPIs() over all raw rows, without ever touching them.
 function mgmtCombineKpis(months){
-  let total=0, delivered=0, returned=0, rejected=0, pending=0, withinSla=0, deliveredWithDate=0;
+  let total=0, delivered=0, returned=0, rejected=0, pending=0, withinSla=0, deliveredWithDate=0, sumDays=0, daysN=0;
   for(const m of months){
     const monthData = MGMT.monthsData[m];
     const k = monthData && monthData.summary && monthData.summary.kpis;
@@ -4209,6 +4212,7 @@ function mgmtCombineKpis(months){
     total += k.total||0; delivered += k.delivered||0; returned += k.returned||0;
     rejected += k.rejected||0; pending += k.pending||0;
     withinSla += k.withinSla||0; deliveredWithDate += k.deliveredWithDate||0;
+    if(k.avgDays!=null && !isNaN(k.avgDays) && (k.deliveredWithDate||0)>0){ sumDays += k.avgDays*k.deliveredWithDate; daysN += k.deliveredWithDate; }
   }
   const eligible = total - pending;
   return {
@@ -4219,6 +4223,7 @@ function mgmtCombineKpis(months){
     inProgressRate: total>0 ? pending/total*100 : null,
     successRate: total>0 ? (delivered+rejected)/total*100 : null,
     slaAchievement: deliveredWithDate>0 ? withinSla/deliveredWithDate*100 : null,
+    avgDays: daysN>0 ? sumDays/daysN : null,
   };
 }
 
@@ -4256,7 +4261,8 @@ function mgmtBuildSeries(field, months, opts){
       byName.get(s.name).byMonth[m] = { count: s.shipments, sr: s.successRate,
         delivered: s.delivered, returned: s.returned, rejected: s.rejected,
         withinSla: s.withinSla, slaBreach: s.slaBreach,
-        deliveryRate: s.deliveryRate, returnRate: s.returnRate, rejectedRate: s.rejectedRate, slaPct: s.slaPct };
+        deliveryRate: s.deliveryRate, returnRate: s.returnRate, rejectedRate: s.rejectedRate, slaPct: s.slaPct,
+        avgDays: (s.avgDays===undefined ? null : s.avgDays) };
     }
   }
   return byName;
@@ -4302,12 +4308,15 @@ function mgmtEntryStats(entry, months){
 
   // Period totals across the selected months — summed from each month's own
   // counts (weighted), never an average of monthly percentages.
-  let delivered=0, returned=0, rejected=0, withinSla=0, slaBreach=0;
+  let delivered=0, returned=0, rejected=0, withinSla=0, slaBreach=0, sumDays=0, daysN=0;
   months.forEach(m=>{
     const v = entry.byMonth[m];
     if(!v) return;
     delivered += v.delivered||0; returned += v.returned||0; rejected += v.rejected||0;
     withinSla += v.withinSla||0; slaBreach += v.slaBreach||0;
+    // avg delivery days weighted by each month's delivered-with-date count (never an average of monthly averages)
+    const dwd = (v.withinSla||0)+(v.slaBreach||0);
+    if(v.avgDays!==null && v.avgDays!==undefined && !isNaN(v.avgDays) && dwd>0){ sumDays += v.avgDays*dwd; daysN += dwd; }
   });
   // "pending" isn't tracked separately per branch/customer in the persisted
   // summary (only at the whole-month level) — approximated as whatever isn't
@@ -4326,7 +4335,8 @@ function mgmtEntryStats(entry, months){
     returnRate: resolved>0 ? returned/resolved*100 : null,
     rejectRate: resolved>0 ? rejected/resolved*100 : null,
     inProgressRate: totalVolume>0 ? pending/totalVolume*100 : null,
-    slaPct: deliveredWithDate>0 ? withinSla/deliveredWithDate*100 : null };
+    slaPct: deliveredWithDate>0 ? withinSla/deliveredWithDate*100 : null,
+    avgDays: daysN>0 ? sumDays/daysN : null };
 }
 
 function mgmtSortedEntries(series, months){
@@ -4827,6 +4837,7 @@ function mgmtEntryMonthRates(entry, month){
     rejectRate: v.rejectedRate,
     inProgressRate: v.count>0 ? pending/v.count*100 : null,
     slaPct: v.slaPct,
+    avgDays: (v.avgDays===undefined ? null : v.avgDays),
   };
 }
 
@@ -5827,6 +5838,7 @@ function mgmtBuildRotatedComparisonSheet(entries, months, entityLabel){
     {label:'نسبة الرفض', kind:'rate', tag:'reject', get:r=>r?r.rejectRate:null},
     {label:'نسبة قيد التشغيل', kind:'rate', tag:'inprogress', get:r=>r?r.inProgressRate:null},
     {label:'SLA % (للتسليمات)', kind:'rate', tag:'sla', get:r=>r?r.slaPct:null},
+    {label:'متوسط مدة التسليم (يوم)', kind:'days', get:r=>r?r.avgDays:null},
   ];
 
   const headerRow1 = [entityLabel];
@@ -5845,6 +5857,7 @@ function mgmtBuildRotatedComparisonSheet(entries, months, entityLabel){
         if(!r){ row.push(mgmtBlankState('nodata')); return; }
         const v = def.get(r);
         if(def.kind === 'rate'){ row.push(mgmtRateCell(v, def.tag)); return; }
+        if(def.kind === 'days'){ row.push(v===null||v===undefined||isNaN(v) ? mgmtBlankState('nodeliveries') : Math.round(v*10)/10); return; }
         // count cell: 0 is a real, valid value (e.g. zero rejections) — only
         // a genuinely missing/null value gets an explicit blank state.
         row.push(v===null||v===undefined ? mgmtBlankState('incomplete') : v);
@@ -6015,6 +6028,7 @@ async function mgmtGenerateExcelReportLegacy(){
       ['الرفض', overall.rejected, mgmtRateCell(overall.rejectedRate,'reject')],
       ['قيد التشغيل', overall.pending, mgmtRateCell(overall.inProgressRate,'inprogress')],
       ['SLA', '', mgmtRateCell(overall.slaAchievement,'sla')],
+      ['متوسط مدة التسليم (يوم)', overall.avgDays!=null ? Math.round(overall.avgDays*10)/10 : '', ''],
     ];
     const wsExec = XLSX.utils.aoa_to_sheet(execRows);
     wsExec['!freeze'] = { xSplit:0, ySplit:1 };
