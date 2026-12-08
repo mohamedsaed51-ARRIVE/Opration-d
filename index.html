@@ -4189,16 +4189,16 @@ function mgmtRenderMonthlyPerformanceTable(months){
     const inProgressRate = k.total>0 ? pending/k.total*100 : null;
     return { month:m, total:k.total||0, delivered:k.delivered||0, deliveryRate:k.deliveryRate,
       returned:k.returned||0, returnRate:k.returnRate, rejected:k.rejected||0, rejectedRate:k.rejectedRate,
-      pending, inProgressRate, sla:k.slaAchievement };
+      pending, inProgressRate, sla:k.slaAchievement, avgDays:k.avgDays };
   }).filter(Boolean);
   if(!rows.length){ table.innerHTML = '<tbody><tr><td class="mgmt-empty-note">لا توجد بيانات لعرضها ضمن الفترة المختارة</td></tr></tbody>'; return; }
-  let thead = '<thead><tr><th>الشهر</th><th>الإجمالي</th><th>تم التسليم</th><th>Delivery %</th><th>مرتجعات</th><th>Return %</th><th>رفض</th><th>Reject %</th><th>قيد التشغيل</th><th>In Progress %</th><th>SLA %</th></tr></thead>';
+  let thead = '<thead><tr><th>الشهر</th><th>الإجمالي</th><th>تم التسليم</th><th>Delivery %</th><th>مرتجعات</th><th>Return %</th><th>رفض</th><th>Reject %</th><th>قيد التشغيل</th><th>In Progress %</th><th>SLA %</th><th>م. أيام التسليم</th></tr></thead>';
   let tbody = '<tbody>' + rows.map(r=>`<tr><td>${r.month}</td><td>${fmtInt(r.total)}</td>
     <td>${fmtInt(r.delivered)}</td><td>${fmtPct(r.deliveryRate)}</td>
     <td>${fmtInt(r.returned)}</td><td>${fmtPct(r.returnRate)}</td>
     <td>${fmtInt(r.rejected)}</td><td>${fmtPct(r.rejectedRate)}</td>
     <td>${fmtInt(r.pending)}</td><td>${fmtPct(r.inProgressRate)}</td>
-    <td>${r.sla!==null?fmtPct(r.sla):'-'}</td></tr>`).join('') + '</tbody>';
+    <td>${r.sla!==null?fmtPct(r.sla):'-'}</td><td>${fmtDays(r.avgDays)}</td></tr>`).join('') + '</tbody>';
   table.innerHTML = thead + tbody;
 }
 // overall period total (sum counts, then recompute rates) — mathematically
@@ -4536,7 +4536,7 @@ function mgmtRenderRanking(tableId, series, months){
   if(!table) return;
   const entries = mgmtSortedEntries(series, months).sort((a,b)=>b.stats.totalVolume - a.stats.totalVolume);
   if(!entries.length){ table.innerHTML = '<tbody><tr><td class="mgmt-empty-note">لا توجد بيانات</td></tr></tbody>'; return; }
-  let thead = '<thead><tr><th>#</th><th>الاسم</th><th>الإجمالي</th><th>تم التسليم</th><th>Delivery %</th><th>مرتجعات</th><th>Return %</th><th>رفض</th><th>Reject %</th><th>قيد التشغيل</th><th>SLA %</th><th>الاتجاه</th></tr></thead>';
+  let thead = '<thead><tr><th>#</th><th>الاسم</th><th>الإجمالي</th><th>تم التسليم</th><th>Delivery %</th><th>مرتجعات</th><th>Return %</th><th>رفض</th><th>Reject %</th><th>قيد التشغيل</th><th>SLA %</th><th>م. أيام التسليم</th><th>الاتجاه</th></tr></thead>';
   let tbody = '<tbody>' + entries.map((e,i)=>{
     const s = e.stats;
     return `<tr><td>${i+1}</td><td>${e.name}</td><td>${fmtInt(s.totalVolume)}</td>
@@ -4545,6 +4545,7 @@ function mgmtRenderRanking(tableId, series, months){
       <td>${fmtInt(s.rejected)}</td><td>${fmtPct(s.rejectRate)}</td>
       <td>${fmtInt(s.pending)}</td>
       <td>${s.slaPct!==null?fmtPct(s.slaPct):'-'}</td>
+      <td>${fmtDays(s.avgDays)}</td>
       <td><span class="mgmt-trend-tag ${s.trend.cls}">${s.trend.arrow} ${s.trend.label}</span></td></tr>`;
   }).join('') + '</tbody>';
   table.innerHTML = thead + tbody;
@@ -5008,6 +5009,7 @@ function pdfMonthDataYear(monthName){
 
 // Explicit, centralized number/percent formatters — guarantee digits are
 // never routed through any Arabic-reversal logic, regardless of call site.
+function pdfDaysCell(v){ return (v===null||v===undefined||isNaN(v)) ? '-' : (Math.round(v*10)/10).toFixed(1); }
 function pdfFormatNumber(value){
   if(value===null || value===undefined || isNaN(value)) return '-';
   return Math.round(value).toLocaleString('en-US');
@@ -5422,6 +5424,7 @@ async function mgmtGenerateExecutivePdfReport(){
       {label:'الرفض', value:pdfFormatNumber(overall.rejected), sub:pdfFormatPercent(overall.rejectedRate), subColor:pdfStatusColor(overall.rejectedRate,'reject')||pdfC().success},
       {label:'قيد التشغيل', value:pdfFormatNumber(overall.pending), sub:pdfFormatPercent(overall.inProgressRate), subColor:pdfStatusColor(overall.inProgressRate,'inprogress')||pdfC().success},
       {label:'SLA %', value:pdfFormatPercent(overall.slaAchievement), valueColor:pdfStatusColor(overall.slaAchievement,'sla')||pdfC().navy},
+      {label:'متوسط مدة التسليم (يوم)', value:pdfDaysCell(overall.avgDays)},
     ]);
     y += 4;
 
@@ -5475,16 +5478,16 @@ async function mgmtGenerateExecutivePdfReport(){
     y = pdfDrawTable(doc, font, y, [
       {header:'الشهر',width:56,align:'right'},{header:'الإجمالي',width:46},{header:'تم التسليم',width:46},{header:'التسليم %',width:42},
       {header:'مرتجعات',width:46},{header:'المرتجعات %',width:44},{header:'رفض',width:40},{header:'الرفض %',width:40},
-      {header:'قيد التشغيل',width:44},{header:'SLA %',width:40},
+      {header:'قيد التشغيل',width:44},{header:'SLA %',width:40},{header:'م. أيام التسليم',width:50},
     ], monthlyData.map(r=>{
       const monthAr = pdfArabicMonthName(r.month);
-      if(!r.k) return [monthAr, 'لا توجد بيانات','','','','','','','',''];
+      if(!r.k) return [monthAr, 'لا توجد بيانات','','','','','','','','',''];
       const k = r.k;
-      if(!k.total) return [monthAr, 0, 'لا توجد عمليات تسليم','',0,'',0,'',0,''];
+      if(!k.total) return [monthAr, 0, 'لا توجد عمليات تسليم','',0,'',0,'',0,'',''];
       const pending = k.pending||0; const ipr = k.total>0?pending/k.total*100:null;
       return [monthAr, pdfFormatNumber(k.total), pdfFormatNumber(k.delivered), pdfRateCell(k.deliveryRate,'delivery'),
         pdfFormatNumber(k.returned), pdfRateCell(k.returnRate,'return'), pdfFormatNumber(k.rejected), pdfRateCell(k.rejectedRate,'reject'),
-        pdfFormatNumber(pending), pdfRateCell(k.slaAchievement,'sla')];
+        pdfFormatNumber(pending), pdfRateCell(k.slaAchievement,'sla'), pdfDaysCell(k.avgDays)];
     }));
 
     const monthsWithData = monthlyData.filter(r=>r.k);
@@ -5523,11 +5526,11 @@ async function mgmtGenerateExecutivePdfReport(){
       const branchCols = [
         {header:'الفرع',width:92,align:'right'},{header:'الإجمالي',width:38},{header:'تم التسليم',width:44},{header:'التسليم %',width:38},
         {header:'مرتجعات',width:42},{header:'المرتجعات %',width:40},{header:'رفض',width:36},{header:'الرفض %',width:36},
-        {header:'قيد التشغيل',width:38},{header:'SLA %',width:36},
+        {header:'قيد التشغيل',width:38},{header:'SLA %',width:36},{header:'م. أيام التسليم',width:48},
       ];
       const branchRow = e => [mgmtCleanEntityName(e.name), pdfFormatNumber(e.stats.totalVolume), pdfFormatNumber(e.stats.delivered), pdfRateCell(e.stats.deliveryRate,'delivery'),
         pdfFormatNumber(e.stats.returned), pdfRateCell(e.stats.returnRate,'return'), pdfFormatNumber(e.stats.rejected), pdfRateCell(e.stats.rejectRate,'reject'),
-        pdfFormatNumber(e.stats.pending), pdfRateCell(e.stats.slaPct,'sla')];
+        pdfFormatNumber(e.stats.pending), pdfRateCell(e.stats.slaPct,'sla'), pdfDaysCell(e.stats.avgDays)];
       y = pdfLabelAndTable(doc, font, y, `أفضل 5 فروع حسب نسبة التسليم (بحد أدنى ${pdfFormatNumber(minBranchVol)} شحنة)`, branchCols,
         [...eligibleBranches].sort((a,b)=>(b.stats.deliveryRate??-1)-(a.stats.deliveryRate??-1)).slice(0,5).map(branchRow));
       y = pdfLabelAndTable(doc, font, y, 'أقل 5 فروع حسب نسبة التسليم', branchCols,
@@ -5599,11 +5602,11 @@ async function mgmtGenerateExecutivePdfReport(){
       const custCols = [
         {header:'العميل',width:104,align:'right'},{header:'الإجمالي',width:36},{header:'تم التسليم',width:42},{header:'التسليم %',width:36},
         {header:'مرتجعات',width:40},{header:'المرتجعات %',width:38},{header:'رفض',width:34},{header:'الرفض %',width:34},
-        {header:'قيد التشغيل',width:36},{header:'SLA %',width:34},
+        {header:'قيد التشغيل',width:36},{header:'SLA %',width:34},{header:'م. أيام التسليم',width:48},
       ];
       const custRow = e => [mgmtCleanEntityName(e.name), pdfFormatNumber(e.stats.totalVolume), pdfFormatNumber(e.stats.delivered), pdfRateCell(e.stats.deliveryRate,'delivery'),
         pdfFormatNumber(e.stats.returned), pdfRateCell(e.stats.returnRate,'return'), pdfFormatNumber(e.stats.rejected), pdfRateCell(e.stats.rejectRate,'reject'),
-        pdfFormatNumber(e.stats.pending), pdfRateCell(e.stats.slaPct,'sla')];
+        pdfFormatNumber(e.stats.pending), pdfRateCell(e.stats.slaPct,'sla'), pdfDaysCell(e.stats.avgDays)];
       y = pdfLabelAndTable(doc, font, y, 'أكبر العملاء من حيث الحجم', custCols,
         [...customerEntries].sort((a,b)=>b.stats.totalVolume-a.stats.totalVolume).slice(0,10).map(custRow));
       y = pdfLabelAndTable(doc, font, y, `أفضل العملاء في نسبة التسليم (بحد أدنى ${pdfFormatNumber(minCustVol)} شحنة)`, custCols,
@@ -6036,19 +6039,19 @@ async function mgmtGenerateExcelReportLegacy(){
     XLSX.utils.book_append_sheet(wb, wsExec, 'الملخص التنفيذي');
 
     // === 2) الأداء الشهري ===
-    const monthlyHeader = ['الشهر','إجمالي الشحنات','تم التسليم','نسبة التسليم','المرتجعات','نسبة المرتجعات','الرفض','نسبة الرفض','قيد التشغيل','نسبة قيد التشغيل','SLA %'];
+    const monthlyHeader = ['الشهر','إجمالي الشحنات','تم التسليم','نسبة التسليم','المرتجعات','نسبة المرتجعات','الرفض','نسبة الرفض','قيد التشغيل','نسبة قيد التشغيل','SLA %','متوسط مدة التسليم (يوم)'];
     const monthlyRows = [monthlyHeader];
     months.forEach(m=>{
       const md = MGMT.monthsData[m]; const k = md && md.summary && md.summary.kpis;
-      if(!k){ monthlyRows.push([m, mgmtBlankState('nodata'),'','','','','','','','','']); return; }
-      if(!k.total){ monthlyRows.push([m, 0, mgmtBlankState('nodeliveries'),'',0,'',0,'',0,'','']); return; }
+      if(!k){ monthlyRows.push([m, mgmtBlankState('nodata'),'','','','','','','','','','']); return; }
+      if(!k.total){ monthlyRows.push([m, 0, mgmtBlankState('nodeliveries'),'',0,'',0,'',0,'','','']); return; }
       const pending = k.pending||0; const ipr = k.total>0?pending/k.total*100:null;
       monthlyRows.push([m, k.total, k.delivered, mgmtRateCell(k.deliveryRate,'delivery'), k.returned, mgmtRateCell(k.returnRate,'return'),
-        k.rejected, mgmtRateCell(k.rejectedRate,'reject'), pending, mgmtRateCell(ipr,'inprogress'), mgmtRateCell(k.slaAchievement,'sla')]);
+        k.rejected, mgmtRateCell(k.rejectedRate,'reject'), pending, mgmtRateCell(ipr,'inprogress'), mgmtRateCell(k.slaAchievement,'sla'), k.avgDays!=null&&!isNaN(k.avgDays)?Math.round(k.avgDays*10)/10:'']);
     });
     const wsMonthly = XLSX.utils.aoa_to_sheet(monthlyRows);
     wsMonthly['!freeze'] = { xSplit:0, ySplit:1 };
-    wsMonthly['!cols'] = [{wch:14},{wch:14},{wch:12},{wch:12},{wch:11},{wch:13},{wch:9},{wch:10},{wch:12},{wch:14},{wch:9}];
+    wsMonthly['!cols'] = [{wch:14},{wch:14},{wch:12},{wch:12},{wch:11},{wch:13},{wch:9},{wch:10},{wch:12},{wch:14},{wch:9},{wch:14}];
     wsMonthly['!autofilter'] = { ref: XLSX.utils.encode_range({s:{r:0,c:0}, e:{r:0,c:monthlyHeader.length-1}}) };
     XLSX.utils.book_append_sheet(wb, wsMonthly, 'الأداء الشهري');
 
