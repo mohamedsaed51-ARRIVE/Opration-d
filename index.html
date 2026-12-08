@@ -1255,6 +1255,15 @@ tr.age-total td{background:var(--arrive-light-blue) !important; font-weight:var(
       </div>
     </div>
 
+    <div class="card mgmt-section" id="mgmtDiagSection">
+      <div class="table-toolbar">
+        <div class="card-title" style="margin-bottom:0;"><i class="fa-solid fa-stethoscope" aria-hidden="true"></i> تشخيص أسباب تغيّر نسبة التسليم (حسب العميل)</div>
+        <button class="btn-secondary" id="mgmtDiagExcelBtn" type="button"><i class="fa-solid fa-file-excel" aria-hidden="true"></i> تقرير التشخيص (Excel)</button>
+      </div>
+      <div class="card-sub">يقيس نسبة كل عميل لوحده في كل شهر، ويقارن الشهر الأخير في الفترة بتاريخ العميل نفسه في الشهور السابقة، ويحدد هل سبب تغيّر النسبة الكلية: عميل جديد، عميل متوقف، تراجع نسبة عميل قديم، أو تغيّر حجم شغله.</div>
+      <div id="mgmtDiagBody"></div>
+    </div>
+
     <div class="section-row">
       <div class="card">
         <div class="card-title"><i class="fa-solid fa-ranking-star" aria-hidden="true"></i> ترتيب الفروع</div>
@@ -1755,6 +1764,97 @@ const ARRIVE_XLSX = (function(){
     return wb;
   }
 
+
+  // تقرير تشخيص نسبة التسليم حسب العميل (3 شيتات): الملخص · تفصيل العملاء · النسبة الشهرية لكل عميل
+  async function buildDiagnosis(ctx){
+    const { d, months, entries, periodText, target } = ctx;
+    const c = C();
+    const wb = new ExcelJS.Workbook(); wb.creator = 'ARRIVE'; wb.created = new Date();
+    const PP = '+0.00;-0.00;0.00';
+    const ppCell = (cell, v)=>{ if(v===null||v===undefined||isNaN(v)){ setCell(cell,'—',{color:c.gray,border:border(c.g200)}); return; }
+      const bad = v<=-MGMT_DIAG_MIN_EFFECT, good = v>=MGMT_DIAG_MIN_EFFECT;
+      setCell(cell, v, {fmt:PP, bold:bad||good, color: bad?c.bad.fg:(good?c.ok.fg:c.navy), fill: bad?c.bad.bg:(good?c.ok.bg:undefined), border:border(c.g200)}); };
+    const rateCell = (cell, v, tag)=> valueCell(cell, (v===null||v===undefined)?'—':v, 'rate', tag, c);
+
+    // 1) الملخص
+    {
+      const ws = newSheet(wb, 'ملخص التشخيص', c.blue, c);
+      titleBand(ws, 1, 'ARRIVE — تشخيص أسباب تغيّر نسبة التسليم حسب العميل', 4, c);
+      ws.mergeCells(2,1,2,4); setCell(ws.getCell(2,1), `الفترة: ${periodText} — الشهر الحالي: ${d.cur} · الأساس: ${d.baseMonths.join('، ')}`, {color:c.gray, h:'right', wrap:true}); ws.getRow(2).height = 26;
+      simpleTable(ws, 4, ['المؤشر','الأساس (الشهور السابقة)','الشهر الحالي','الفرق (نقطة)'], [
+        [{v:'نسبة التسليم الكلية', bold:true}, {v:d.RB/100, fmt:PCT}, {v:d.RC/100, fmt:PCT, bold:true}, {v:d.delta, fmt:PP, bold:true, color:d.delta<0?c.bad.fg:c.ok.fg, fill:d.delta<0?c.bad.bg:c.ok.bg}],
+        [{v:'إجمالي الشحنات (مجمّع سابق / حالي)', bold:true}, {v:d.VB, fmt:INT}, {v:d.VC, fmt:INT}, {v:'—', color:c.gray}],
+      ], c, [46,24,18,18]);
+      const r0 = 8;
+      titleBand(ws, r0, 'أين المشكلة؟ — توزيع الفرق على الأسباب (نقطة مئوية، مجموعها = الفرق الكلي)', 4, c, true);
+      headRow(ws, r0+1, ['السبب','الأثر (نقطة)','عدد العملاء','الاتجاه'], c);
+      const cnt = {new:d.counts.new, stopped:d.counts.stopped, rate:d.counts.cont, mix:d.counts.cont};
+      d.parts.forEach((x,i)=>{
+        const r = r0+2+i;
+        setCell(ws.getCell(r,1), x.label, {h:'right', bold:true, color:c.navy, border:border(c.g200), fill:i%2?c.g50:undefined});
+        ppCell(ws.getCell(r,2), x.v);
+        setCell(ws.getCell(r,3), cnt[x.key], {fmt:INT, color:c.navy, border:border(c.g200)});
+        setCell(ws.getCell(r,4), x.v<=-MGMT_DIAG_MIN_EFFECT?'يخفض النسبة':(x.v>=MGMT_DIAG_MIN_EFFECT?'يرفع النسبة':'أثر ضعيف'), {color:c.navy, border:border(c.g200)});
+      });
+      const rs = r0+2+d.parts.length+1;
+      ws.mergeCells(rs,1,rs,4);
+      setCell(ws.getCell(rs,1), d.main ? `أكبر سبب في ${d.delta<0?'الانخفاض':'الارتفاع'}: ${d.main.label} (${d.main.v>0?'+':''}${d.main.v.toFixed(2)} نقطة).` : 'لا يوجد سبب واحد مهيمن على التغيّر.', {bold:true, color:c.navy, h:'right', wrap:true, fill:c.light});
+      ws.getRow(rs).height = 26;
+      ws.mergeCells(rs+1,1,rs+1,4);
+      setCell(ws.getCell(rs+1,1), `طريقة الحساب: نسبة الشركة = مجموع (وزن العميل × نسبته). أثر النسبة = متوسط الوزنين × تغيّر نسبة العميل نفسه. أثر الحجم = (نسبة العميل − نسبة الشركة السابقة) × تغيّر وزنه. العميل الجديد/المتوقف أثره كله أثر حجم. الهدف للعميل الجديد ${target}% (حد «مطابق» في لوحة الإدارة). الأساس: تجميع الشهور السابقة داخل الفترة، والحجم السابق = متوسط شهري لشهور نشاط العميل.`, {size:9, color:c.gray, h:'right', wrap:true});
+      ws.getRow(rs+1).height = 56;
+    }
+
+    // 2) تفصيل العملاء
+    {
+      const ws = newSheet(wb, 'تفصيل العملاء', c.blue, c);
+      const heads = ['العميل','الحالة','حجم سابق (متوسط شهري)','حجم حالي','تغيّر الحجم %','وزن سابق %','وزن حالي %','تسليم سابق','تسليم حالي','تغيّر التسليم (نقطة)','مرتجع سابق','مرتجع حالي','أثر نسبته (نقطة)','أثر حجمه (نقطة)','الأثر الإجمالي (نقطة)','القراءة'];
+      titleBand(ws, 1, `تفصيل العملاء — ${d.cur} مقابل ${d.baseMonths.join('، ')}`, heads.length, c);
+      headRow(ws, 3, heads, c);
+      ws.getColumn(1).width = 34; for(let i=2;i<=heads.length-1;i++) ws.getColumn(i).width = 13; ws.getColumn(heads.length).width = 70;
+      d.rows.forEach((r,i)=>{
+        const row = 4+i, z = i%2?c.g50:undefined;
+        setCell(ws.getCell(row,1), mgmtCleanEntityName(r.name), {h:'right', bold:true, color:c.navy, border:border(c.g200), fill:z});
+        const stCol = r.status==='جديد' ? {color:c.blue, bold:true} : r.status==='متوقف' ? {color:c.bad.fg, bold:true} : {color:c.navy};
+        setCell(ws.getCell(row,2), r.status, {...stCol, border:border(c.g200), fill:z});
+        const num = (col,v,fmt)=> (v===null||v===undefined||isNaN(v)) ? setCell(ws.getCell(row,col),'—',{color:c.gray,border:border(c.g200),fill:z}) : setCell(ws.getCell(row,col), v, {fmt, color:c.navy, border:border(c.g200), fill:z});
+        num(3, r.bAvgVol, INT); num(4, r.cv, INT);
+        num(5, r.volChangePct==null?null:r.volChangePct/100, '+0.0%;-0.0%;0.0%');
+        num(6, r.wB, PCT); num(7, r.wC, PCT);
+        rateCell(ws.getCell(row,8), r.rB, 'delivery'); rateCell(ws.getCell(row,9), r.rC, 'delivery');
+        num(10, r.rateChange, PP);
+        rateCell(ws.getCell(row,11), r.retB, 'return'); rateCell(ws.getCell(row,12), r.retC, 'return');
+        ppCell(ws.getCell(row,13), r.status==='مستمر'?r.rateEffect:null); ppCell(ws.getCell(row,14), r.mixEffect); ppCell(ws.getCell(row,15), r.total);
+        setCell(ws.getCell(row,16), r.note, {h:'right', wrap:true, color:c.navy, border:border(c.g200), fill:z, size:9});
+      });
+      ws.autoFilter = { from:{row:3,column:1}, to:{row:3+d.rows.length, column:heads.length} };
+      ws.views = [{rightToLeft:true, showGridLines:false, state:'frozen', xSplit:1, ySplit:3}];
+    }
+
+    // 3) النسبة الشهرية لكل عميل (نسبته لوحده) + الحجم
+    {
+      const ws = newSheet(wb, 'نسبة العميل شهرياً', c.gray, c);
+      const cols = 1 + months.length*2;
+      titleBand(ws, 1, 'نسبة تسليم كل عميل في كل شهر (محسوبة من شحنات العميل وحده) والحجم', cols, c);
+      ws.mergeCells(2,1,2,1+months.length); setCell(ws.getCell(2,1), 'نسبة التسليم %', {bold:true, color:c.blue, fill:c.light, h:'center'});
+      ws.mergeCells(2,2+months.length,2,cols); setCell(ws.getCell(2,2+months.length), 'عدد الشحنات', {bold:true, color:c.blue, fill:c.light, h:'center'});
+      headRow(ws, 3, ['العميل', ...months.map(monthAr), ...months.map(monthAr)], c);
+      ws.getColumn(1).width = 34; for(let i=2;i<=cols;i++) ws.getColumn(i).width = 11;
+      entries.forEach((e,i)=>{
+        const row = 4+i, z = i%2?c.g50:undefined;
+        setCell(ws.getCell(row,1), mgmtCleanEntityName(e.name), {h:'right', bold:true, color:c.navy, border:border(c.g200), fill:z});
+        months.forEach((m,mi)=>{
+          const v = e.byMonth && e.byMonth[m];
+          if(v && (v.count||0)>0){ valueCell(ws.getCell(row,2+mi), (v.delivered||0)/v.count*100, 'rate', 'delivery', c); setCell(ws.getCell(row,2+months.length+mi), v.count, {fmt:INT, color:c.navy, border:border(c.g200), fill:z}); }
+          else { setCell(ws.getCell(row,2+mi), 'لا نشاط', {color:c.gray, size:9, border:border(c.g200), fill:z}); setCell(ws.getCell(row,2+months.length+mi), 0, {fmt:INT, color:c.gray, border:border(c.g200), fill:z}); }
+        });
+      });
+      ws.autoFilter = { from:{row:3,column:1}, to:{row:3+entries.length, column:cols} };
+      ws.views = [{rightToLeft:true, showGridLines:false, state:'frozen', xSplit:1, ySplit:3}];
+    }
+    return wb;
+  }
+
   async function download(wb, filename){
     const buf = await wb.xlsx.writeBuffer();
     const blob = new Blob([buf], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
@@ -1762,7 +1862,7 @@ const ARRIVE_XLSX = (function(){
     const a = document.createElement('a'); a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=>URL.revokeObjectURL(url), 4000);
   }
-  return { build, download };
+  return { build, buildDiagnosis, download };
 })();
 /*ARRIVE-XLSX:END*/
 </script>
@@ -4346,6 +4446,79 @@ function mgmtSortedEntries(series, months){
     .sort((a,b)=>b.stats.lastCount - a.stats.lastCount);
 }
 
+
+/* ---------- تشخيص أسباب تغيّر نسبة التسليم حسب العميل ----------
+   الشهر الحالي = آخر شهر في الفترة المختارة، والأساس = الشهور السابقة له داخل نفس الفترة (مجمّعة).
+   نسبة الشركة = Σ (وزن العميل × نسبته)، فيُقسَّم فرق النسبة الكلية بين الشهرين إلى مساهمة كل عميل (نقطة مئوية)، مجموعها = الفرق بالضبط:
+     عميل مستمر : أثر النسبة  = متوسط الوزنين × (نسبته الحالية − السابقة)
+                  أثر الحجم   = (متوسط نسبته − نسبة الشركة السابقة) × (وزنه الحالي − السابق)
+     عميل جديد  : (نسبته − نسبة الشركة السابقة) × وزنه الحالي
+     عميل متوقف : −(نسبته − نسبة الشركة السابقة) × وزنه السابق
+   الهدف للعميل الجديد = نفس حد «مطابق» في لوحة الإدارة (mgmtStatusTag). */
+const MGMT_DIAG_TARGET = 85, MGMT_DIAG_VOL_DROP_PCT = -20, MGMT_DIAG_RATE_DROP_PP = -5, MGMT_DIAG_MIN_EFFECT = 0.05;
+function mgmtDiagnoseDelivery(entries, months){
+  if(!months || months.length < 2) return null;
+  const cur = months[months.length-1], baseMonths = months.slice(0,-1);
+  const raw = [];
+  let VB=0, DB=0, VC=0, DC=0;
+  (entries||[]).forEach(e=>{
+    const byM = e.byMonth || {};
+    let bv=0, bd=0, bret=0, bres=0, bAct=0;
+    baseMonths.forEach(m=>{ const v = byM[m]; if(v && (v.count||0)>0){ bv+=v.count; bd+=v.delivered||0; bret+=v.returned||0; bres+=(v.delivered||0)+(v.returned||0)+(v.rejected||0); bAct++; } });
+    const c = byM[cur];
+    const cv = c ? (c.count||0) : 0, cd = c ? (c.delivered||0) : 0, cret = c ? (c.returned||0) : 0;
+    const cres = c ? (c.delivered||0)+(c.returned||0)+(c.rejected||0) : 0;
+    if(!bv && !cv) return;
+    VB+=bv; DB+=bd; VC+=cv; DC+=cd;
+    raw.push({ name:e.name, status: !bv ? 'جديد' : (!cv ? 'متوقف' : 'مستمر'),
+      bv, bd, bAct, bAvgVol: bAct>0 ? bv/bAct : null, cv, cd,
+      rB: bv>0 ? bd/bv*100 : null, rC: cv>0 ? cd/cv*100 : null,
+      retB: bres>0 ? bret/bres*100 : null, retC: cres>0 ? cret/cres*100 : null });
+  });
+  if(!VB || !VC) return { cur, baseMonths, empty:true, VB, VC };
+  const RB = DB/VB*100, RC = DC/VC*100;
+  const causes = { new:0, stopped:0, rate:0, mix:0 };
+  const rows = raw.map(r=>{
+    const wB = r.bv/VB, wC = r.cv/VC;
+    let rateEffect=0, mixEffect=0;
+    if(r.status==='جديد'){ mixEffect = (r.rC-RB)*wC; causes.new += mixEffect; }
+    else if(r.status==='متوقف'){ mixEffect = -(r.rB-RB)*wB; causes.stopped += mixEffect; }
+    else {
+      rateEffect = (wB+wC)/2*(r.rC-r.rB);
+      mixEffect = ((r.rB+r.rC)/2-RB)*(wC-wB);
+      causes.rate += rateEffect; causes.mix += mixEffect;
+    }
+    const total = rateEffect + mixEffect;
+    const rateChange = (r.rB!=null && r.rC!=null) ? r.rC-r.rB : null;
+    const volChangePct = (r.status==='مستمر' && r.bAvgVol>0) ? (r.cv-r.bAvgVol)/r.bAvgVol*100 : null;
+    const notes = [];
+    if(r.status==='جديد'){
+      notes.push(r.rC < MGMT_DIAG_TARGET ? `عميل جديد نسبة تسليمه ${r.rC.toFixed(1)}% أقل من الهدف (${MGMT_DIAG_TARGET}%)` : `عميل جديد نسبة تسليمه ${r.rC.toFixed(1)}% ضمن الهدف (${MGMT_DIAG_TARGET}%)`);
+      if(r.rC < RB) notes.push('أقل من نسبة الشركة السابقة'); else notes.push('أعلى من نسبة الشركة السابقة');
+    }else if(r.status==='متوقف'){
+      notes.push(`توقف (كانت نسبته ${r.rB.toFixed(1)}%)` + (r.rB < RB ? ' — أقل من متوسط الشركة فتوقفه يرفع النسبة الكلية' : ' — أعلى من متوسط الشركة فتوقفه يخفض النسبة الكلية'));
+    }else{
+      if(rateChange!==null && rateChange <= MGMT_DIAG_RATE_DROP_PP) notes.push(`تراجعت نسبته الخاصة ${Math.abs(rateChange).toFixed(1)} نقطة (من ${r.rB.toFixed(1)}% إلى ${r.rC.toFixed(1)}%)`);
+      else if(rateChange!==null && rateChange >= -MGMT_DIAG_RATE_DROP_PP) notes.push(`تحسنت نسبته الخاصة ${rateChange.toFixed(1)} نقطة`);
+      if(volChangePct!==null && volChangePct <= MGMT_DIAG_VOL_DROP_PCT) notes.push(`قلّل حجم شغله ${Math.abs(volChangePct).toFixed(0)}%` + (r.rB >= RB ? ' (نسبته أعلى من المتوسط فخسرت الشركة حجمًا جيدًا)' : ' (نسبته أقل من المتوسط)'));
+      else if(volChangePct!==null && volChangePct >= -MGMT_DIAG_VOL_DROP_PCT) notes.push(`زاد حجمه ${volChangePct.toFixed(0)}%`);
+    }
+    if(!notes.length || Math.abs(total) < MGMT_DIAG_MIN_EFFECT) notes.push('تأثيره على النسبة الكلية ضعيف');
+    return { ...r, wB, wC, rateChange, volChangePct, rateEffect, mixEffect, total, note: notes.join(' · ') };
+  });
+  rows.sort((a,b)=>Math.abs(b.total)-Math.abs(a.total));
+  const delta = RC-RB;
+  const parts = [
+    {key:'new', label:'عملاء جدد', v:causes.new},
+    {key:'stopped', label:'عملاء متوقفون', v:causes.stopped},
+    {key:'rate', label:'تغيّر نسبة العملاء المستمرين أنفسهم', v:causes.rate},
+    {key:'mix', label:'تغيّر أحجام العملاء المستمرين (قلّ شغل/زاد شغل)', v:causes.mix},
+  ];
+  const sameSign = parts.filter(x=> delta<0 ? x.v<0 : x.v>0).sort((a,b)=>Math.abs(b.v)-Math.abs(a.v));
+  return { cur, baseMonths, RB, RC, delta, VB, VC, causes, parts, main: Math.abs(delta)>=MGMT_DIAG_MIN_EFFECT ? (sameSign[0]||null) : null, rows,
+    counts:{ new:rows.filter(r=>r.status==='جديد').length, stopped:rows.filter(r=>r.status==='متوقف').length, cont:rows.filter(r=>r.status==='مستمر').length } };
+}
+
 /* ---------- Controls ---------- */
 function mgmtPopulateMonthSelects(){
   const chrono = mgmtChronoMonths();
@@ -5979,6 +6152,26 @@ async function mgmtGenerateExcelReport(){
   }
 }
 
+
+async function mgmtGenerateDiagnosisExcel(){
+  const btn = document.getElementById('mgmtDiagExcelBtn');
+  try{
+    if(typeof ExcelJS === 'undefined' || typeof ARRIVE_XLSX === 'undefined') throw new Error('مكتبة Excel لم تُحمَّل — تحقق من الاتصال بالإنترنت وأعد تحميل الصفحة.');
+    if(btn) btn.disabled = true;
+    const months = mgmtPeriodMonths();
+    if(months.length < 2) throw new Error('اختر فترة من شهرين على الأقل — الشهر الأخير يُقارن بالشهور السابقة له.');
+    const entries = mgmtSortedEntries(mgmtBuildSeries('client', months, {}), months).map(e=>({ name:e.name, byMonth:e.byMonth, stats:e.stats }));
+    const d = mgmtDiagnoseDelivery(entries, months);
+    if(!d || d.empty) throw new Error('لا توجد بيانات عملاء كافية في الشهر الحالي أو الشهور السابقة.');
+    const periodText = `${pdfArabicMonthName(months[0])} ${pdfMonthDataYear(months[0])} – ${pdfArabicMonthName(months[months.length-1])} ${pdfMonthDataYear(months[months.length-1])}`;
+    const wb = await ARRIVE_XLSX.buildDiagnosis({ d, months, entries, periodText, target: MGMT_DIAG_TARGET });
+    await ARRIVE_XLSX.download(wb, `Customer_Delivery_Diagnosis_${months[0]}-${months[months.length-1]}.xlsx`.replace(/[\\/:*?"<>|\s]+/g,'_'));
+  }catch(err){
+    console.error('Diagnosis Excel failed:', err);
+    alert('تعذر إصدار تقرير التشخيص: ' + (err.message || err));
+  }finally{ if(btn) btn.disabled = false; }
+}
+
 async function mgmtGenerateExcelReportLegacy(){
   const btn = document.getElementById('mgmtExcelBtn');
   const statusEl = document.getElementById('mgmtExcelStatus');
@@ -6483,8 +6676,39 @@ function mgmtRenderAll(months){
   if(showCustomers) mgmtRenderTrendChart('chartMgmtCustomerTrend', customerSeries, months, MGMT.customer, document.getElementById('mgmtCustomerTrendMetric').value, 'mgmtCustomerTrendSub');
   if(showBranches) mgmtRenderRanking('mgmtBranchRankTable', branchSeries, months);
   if(showCustomers) mgmtRenderRanking('mgmtCustomerRankTable', customerSeries, months);
+  mgmtRenderDiagnosis(months, customerSeries);
   mgmtRenderTopMovers(branchSeries, customerSeries, showBranches, showCustomers);
   mgmtRenderInsights(months, branchSeries, customerSeries, showBranches, showCustomers);
+}
+
+
+function mgmtDiagEsc(t){ return String(t==null?'':t).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function mgmtDiagPP(v){ return (v===null||v===undefined||isNaN(v)) ? '-' : ((v>0?'+':'')+v.toFixed(2)); }
+function mgmtDiagPct(v){ return (v===null||v===undefined||isNaN(v)) ? '-' : v.toFixed(1)+'%'; }
+function mgmtRenderDiagnosis(months, customerSeries){
+  const body = document.getElementById('mgmtDiagBody');
+  const sec = document.getElementById('mgmtDiagSection');
+  if(!body || !sec) return;
+  sec.style.display = (MGMT.comparisonType === 'branches') ? 'none' : '';
+  if(!months || months.length < 2){ body.innerHTML = '<div class="mgmt-empty-note">اختر فترة من شهرين على الأقل (من/إلى) — الشهر الأخير يُقارن بالشهور السابقة له داخل الفترة.</div>'; return; }
+  const d = mgmtDiagnoseDelivery(mgmtSortedEntries(customerSeries, months), months);
+  if(!d || d.empty){ body.innerHTML = '<div class="mgmt-empty-note">لا توجد بيانات عملاء كافية في الشهر الحالي أو في الشهور السابقة.</div>'; return; }
+  const baseTxt = d.baseMonths.length>1 ? `${d.baseMonths[0]} – ${d.baseMonths[d.baseMonths.length-1]}` : d.baseMonths[0];
+  const dir = d.delta < 0 ? 'انخفضت' : 'ارتفعت';
+  let verdict = `نسبة التسليم الكلية في ${mgmtDiagEsc(d.cur)} بلغت ${d.RC.toFixed(1)}% مقابل ${d.RB.toFixed(1)}% في (${mgmtDiagEsc(baseTxt)}) — ${dir} ${Math.abs(d.delta).toFixed(2)} نقطة.`;
+  if(Math.abs(d.delta) < MGMT_DIAG_MIN_EFFECT) verdict = `نسبة التسليم الكلية في ${mgmtDiagEsc(d.cur)} (${d.RC.toFixed(1)}%) شبه ثابتة مقارنة بـ(${mgmtDiagEsc(baseTxt)}): ${d.RB.toFixed(1)}%.`;
+  else if(d.main) verdict += ` أكبر سبب: ${d.main.label} (${mgmtDiagPP(d.main.v)} نقطة).`;
+  const tiles = d.parts.map(x=>`<div class="kpi-card ${x.v<=-MGMT_DIAG_MIN_EFFECT?'neg':(x.v>=MGMT_DIAG_MIN_EFFECT?'pos':'neu')}"><div class="kpi-label">${x.label}</div><div class="kpi-value">${mgmtDiagPP(x.v)}</div><div class="kpi-sub">نقطة مئوية${x.key==='new'?` · ${d.counts.new} عميل`:x.key==='stopped'?` · ${d.counts.stopped} عميل`:` · ${d.counts.cont} عميل مستمر`}</div></div>`).join('');
+  const top = d.rows.slice(0,15);
+  const trs = top.map(r=>`<tr><td>${mgmtDiagEsc(mgmtCleanEntityName(r.name))}</td><td>${r.status}</td>
+    <td>${r.bAvgVol!=null?fmtInt(Math.round(r.bAvgVol)):'-'}</td><td>${fmtInt(r.cv)}</td>
+    <td>${mgmtDiagPct(r.rB)}</td><td>${mgmtDiagPct(r.rC)}</td><td>${mgmtDiagPct(r.retB)}</td><td>${mgmtDiagPct(r.retC)}</td>
+    <td>${mgmtDiagPP(r.rateEffect)}</td><td>${mgmtDiagPP(r.mixEffect)}</td><td><b>${mgmtDiagPP(r.total)}</b></td>
+    <td style="text-align:right;white-space:normal;min-width:260px;">${mgmtDiagEsc(r.note)}</td></tr>`).join('');
+  body.innerHTML = `<div class="card-sub" style="margin-bottom:8px;">${verdict}</div>
+    <div class="kpi-grid" style="margin-bottom:10px;">${tiles}</div>
+    <div class="card-sub">أكبر ${top.length} عميل تأثيرًا على النسبة الكلية (من ${d.rows.length}). القيم بالنقطة المئوية — السالب يخفض نسبة التسليم الكلية والموجب يرفعها. مجموع تأثير كل العملاء = ${mgmtDiagPP(d.delta)} نقطة. الهدف للعميل الجديد ${MGMT_DIAG_TARGET}%. باقي العملاء في ملف Excel.</div>
+    <div class="table-scroll"><table class="data-table"><thead><tr><th>العميل</th><th>الحالة</th><th>حجم سابق (شهري)</th><th>حجم حالي</th><th>تسليم سابق</th><th>تسليم حالي</th><th>مرتجع سابق</th><th>مرتجع حالي</th><th>أثر نسبته</th><th>أثر حجمه</th><th>الإجمالي</th><th>القراءة</th></tr></thead><tbody>${trs}</tbody></table></div>`;
 }
 
 // Entry point registered in TAB_RENDERERS — only runs its (possibly async)
@@ -6642,6 +6866,7 @@ function initManagementHandlers(){
     .forEach(id=>document.getElementById(id)?.addEventListener('change', mgmtOnEntityFilterChange));
   document.getElementById('mgmtPdfBtn')?.addEventListener('click', mgmtGenerateExecutivePdfReport);
   document.getElementById('mgmtExcelBtn')?.addEventListener('click', mgmtGenerateExcelReport);
+  document.getElementById('mgmtDiagExcelBtn')?.addEventListener('click', mgmtGenerateDiagnosisExcel);
 }
 
 /* =========================================================
