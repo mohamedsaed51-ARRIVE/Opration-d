@@ -511,7 +511,7 @@ function setupCustomerCodesTab() {
   var ss = SpreadsheetApp.openById(SPREADSHEET_IDS[CUSTOMER_MASTER.quarter]);
   var sh = ss.getSheetByName(CUSTOMER_MASTER.tab);
   if (sh && sh.getLastRow() > 1) {
-    SpreadsheetApp.getActive().toast("التاب موجود وبه بيانات — لم يُغيَّر شيء.", "CUSTOMER_CODES", 8);
+    summaryNotify_("تاب CUSTOMER_CODES موجود وبه بيانات — لم يُغيَّر شيء.");
     return { created: false };
   }
   if (!sh) sh = ss.insertSheet(CUSTOMER_MASTER.tab);
@@ -531,7 +531,7 @@ function setupCustomerCodesTab() {
   });
   var names = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; });
   if (names.length) sh.getRange(2, 2, names.length, 1).setValues(names.map(function (n) { return [n]; }));
-  SpreadsheetApp.getActive().toast("تم إنشاء التاب وإدراج " + names.length + " اسم راسل (مرتبة بعدد الشحنات). اكتب كود كل عميل في العمود A.", "CUSTOMER_CODES", 15);
+  summaryNotify_("تم إنشاء تاب CUSTOMER_CODES وإدراج " + names.length + " اسم راسل (مرتبة بعدد الشحنات). اكتب كود كل عميل في العمود A.");
   return { created: true, names: names.length };
 }
 
