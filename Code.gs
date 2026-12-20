@@ -517,22 +517,28 @@ function setupCustomerCodesTab() {
   if (!sh) sh = ss.insertSheet(CUSTOMER_MASTER.tab);
   sh.getRange(1, 1, 1, 3).setValues([CUSTOMER_MASTER.headers]).setFontWeight("bold");
   sh.setFrozenRows(1);
-  var counts = {};
-  ss.getSheets().forEach(function (w) {
-    if (MONTH_ORDER.indexOf(w.getName()) === -1 || w.getLastRow() < 2) return;
-    var headers = w.getRange(1, 1, 1, w.getLastColumn()).getValues()[0];
-    var colMap = summaryDetectColumnMap(headers);
-    var ci = headers.indexOf(colMap.client);
-    if (ci < 0) return;
-    w.getRange(2, ci + 1, w.getLastRow() - 1, 1).getValues().forEach(function (r) {
-      var nm = summaryNormText(r[0]);
-      if (nm) counts[nm] = (counts[nm] || 0) + 1;
+  var counts = {}, scanned = [], failed = [];
+  // كل شهور السنة من الأرباع الأربعة (Q1..Q4) — العملاء الذين توقفوا قبل Q4 لازم يكونون في القائمة أيضًا.
+  for (var q in SPREADSHEET_IDS) {
+    var qs;
+    try { qs = SpreadsheetApp.openById(SPREADSHEET_IDS[q]); } catch (eQ) { failed.push(q); continue; }
+    qs.getSheets().forEach(function (w) {
+      if (MONTH_ORDER.indexOf(w.getName()) === -1 || w.getLastRow() < 2) return;
+      var headers = w.getRange(1, 1, 1, w.getLastColumn()).getValues()[0];
+      var colMap = summaryDetectColumnMap(headers);
+      var ci = headers.indexOf(colMap.client);
+      if (ci < 0) return;
+      scanned.push(w.getName());
+      w.getRange(2, ci + 1, w.getLastRow() - 1, 1).getValues().forEach(function (r) {
+        var nm = summaryNormText(r[0]);
+        if (nm) counts[nm] = (counts[nm] || 0) + 1;
+      });
     });
-  });
+  }
   var names = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; });
   if (names.length) sh.getRange(2, 2, names.length, 1).setValues(names.map(function (n) { return [n]; }));
-  summaryNotify_("تم إنشاء تاب CUSTOMER_CODES وإدراج " + names.length + " اسم راسل (مرتبة بعدد الشحنات). اكتب كود كل عميل في العمود A.");
-  return { created: true, names: names.length };
+  summaryNotify_("تم إنشاء تاب CUSTOMER_CODES وإدراج " + names.length + " اسم راسل من " + scanned.length + " شهر (مرتبة بعدد الشحنات)." + (failed.length ? " تعذر فتح: " + failed.join("، ") : "") + " اكتب كود كل عميل في العمود A.");
+  return { created: true, names: names.length, monthsScanned: scanned, quartersFailed: failed };
 }
 
 var SUMMARY_STATUS_MAP = {
