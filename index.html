@@ -6118,7 +6118,20 @@ function custYearOf(s){
 }
 function custMapOf(s){
   const mm = new Map();
-  if(cmpHasData(s)) (s.customerSummary||[]).forEach(r=>{ if(r && r.name && r.shipments>0) mm.set(r.name, r); });
+  if(!cmpHasData(s)) return mm;
+  // هوية العميل: الاسم المعتمد من تاب الأكواد، أو (لو غير مسجل) الكود المُستنتج من أول رقم البوليصة بشرط أن يكون مؤكداً — لا دمج بغير ذلك.
+  const inf = new Map();
+  (((s.dataQuality||{}).unmappedClients)||[]).forEach(u=>{ if(u && u.inferredSure && u.inferredCode) inf.set(u.name, u.inferredCode); });
+  (s.customerSummary||[]).forEach(r=>{
+    if(!(r && r.name && r.shipments>0)) return;
+    const key = inf.has(r.name) ? 'code:'+inf.get(r.name) : r.name;
+    const cur = mm.get(key);
+    if(!cur){ mm.set(key, Object.assign({}, r, { names:[r.name], _top:r.shipments })); return; }
+    cur.names.push(r.name);
+    if(r.shipments > cur._top){ cur._top = r.shipments; cur.name = r.name; }
+    cur.shipments += r.shipments; cur.delivered = (cur.delivered||0) + (r.delivered||0);
+    if(typeof cur.deliveredShipCost === 'number' && typeof r.deliveredShipCost === 'number') cur.deliveredShipCost += r.deliveredShipCost; else cur.deliveredShipCost = undefined;
+  });
   return mm;
 }
 async function custLoadSummaries(months){
@@ -6153,8 +6166,8 @@ async function custChangeRows(mode){
     const o = { month:m, prev, hasCur, hasPrev, active:cur.size, newList:[], stoppedList:[], newShipments:0, newDelivered:0, newShipCost:0, stoppedShipments:0, stoppedDelivered:0, stoppedShipCost:0, costOk:true, prevTotal:0, year:custYearOf(sums[m]), prevYear:custYearOf(sums[prev]) };
     if(!hasCur || !hasPrev) return o;
     const pm = custMapOf(sums[prev]);
-    cur.forEach((r,n)=>{ if(!pm.has(n)) o.newList.push({ name:n, month:m, prev, shipments:r.shipments, delivered:r.delivered||0, shipCost:r.deliveredShipCost, deliveryRate:r.deliveryRate, successRate:r.successRate }); });
-    pm.forEach((r,n)=>{ o.prevTotal += r.shipments; if(!cur.has(n)) o.stoppedList.push({ name:n, month:m, prevMonth:prev, shipments:r.shipments, delivered:r.delivered||0, shipCost:r.deliveredShipCost, deliveryRate:r.deliveryRate }); });
+    cur.forEach((r,n)=>{ if(!pm.has(n)) o.newList.push({ name:r.name, month:m, prev, shipments:r.shipments, delivered:r.delivered||0, shipCost:r.deliveredShipCost, deliveryRate:r.deliveryRate, successRate:r.successRate }); });
+    pm.forEach((r,n)=>{ o.prevTotal += r.shipments; if(!cur.has(n)) o.stoppedList.push({ name:r.name, month:m, prevMonth:prev, shipments:r.shipments, delivered:r.delivered||0, shipCost:r.deliveredShipCost, deliveryRate:r.deliveryRate }); });
     o.newList.sort((a,b)=>b.shipments-a.shipments); o.stoppedList.sort((a,b)=>b.shipments-a.shipments);
     // مصاريف الشحن = تكلفة الشحن للشحنات المسلّمة (التسليم الناجح) فقط. الملخصات المحفوظة قبل هذا التعديل لا تحمل الحقل — فلا تُعرض أرقام ناقصة.
     o.newList.forEach(x=>{ o.newShipments += x.shipments; o.newDelivered += x.delivered; if(typeof x.shipCost === 'number') o.newShipCost += x.shipCost; else o.costOk = false; });
@@ -6172,9 +6185,10 @@ function custCodeWarning(sums, pairs){
   const old = dqs.filter(x=>!x.dq || x.dq.customerMasterOk === undefined || x.dq.customerMasterOk === null).map(x=>x.m);
   const noTab = dqs.filter(x=>x.dq && x.dq.customerMasterOk === false);
   const unmapped = new Map();
-  dqs.forEach(x=>((x.dq && x.dq.unmappedClients)||[]).forEach(u=>unmapped.set(u.name, (unmapped.get(u.name)||0) + (u.rows||0))));
+  const inferredOf = new Map();
+  dqs.forEach(x=>((x.dq && x.dq.unmappedClients)||[]).forEach(u=>{ unmapped.set(u.name, (unmapped.get(u.name)||0) + (u.rows||0)); if(u.inferredCode) inferredOf.set(u.name, u.inferredCode + (u.inferredSure ? '' : '؟')); }));
   const conflicts = dqs.flatMap(x=>(x.dq && x.dq.customerMasterConflicts)||[]);
-  return { old, noTab: noTab.length ? (noTab[0].dq.customerMasterReason || 'empty') : '', unmapped:[...unmapped.entries()].sort((a,b)=>b[1]-a[1]), conflicts };
+  return { old, noTab: noTab.length ? (noTab[0].dq.customerMasterReason || 'empty') : '', unmapped:[...unmapped.entries()].sort((a,b)=>b[1]-a[1]).map(([n,c])=>[n,c,inferredOf.get(n)||'']), conflicts };
 }
 function custCodeWarnHtml(w){
   if(!w) return '';
@@ -6183,10 +6197,10 @@ function custCodeWarnHtml(w){
   if(w.noTab) h += box('ربط العملاء بالأكواد غير مفعّل', `تاب <b>CUSTOMER_CODES</b> غير موجود أو فاضي (${custEsc(w.noTab)}) — العملاء الجدد والمتوقفون محسوبون بالاسم. من قائمة ARRIVE Dashboard شغّل «Customer Codes: Create tab» ثم اكتب كود كل عميل.`);
   if(w.old.length) h += box('ملخصات قديمة بدون أكواد', `الشهور (${w.old.map(m=>custEsc(monthDisplayName(m))).join('، ')}) محفوظة قبل ربط الأكواد؛ نفّذ «Rebuild ALL Summaries» لتُحسب بالكود.`);
   if(w.unmapped.length){
-    const list = w.unmapped.slice(0,15).map(([n,c])=>`${custEsc(n)} (${fmtInt(c)} شحنة)`).join('، ');
-    h += box(`${fmtInt(w.unmapped.length)} اسم عميل غير موجود في تاب CUSTOMER_CODES`, `هؤلاء قد يظهرون كعملاء جدد/متوقفين بالخطأ إذا تغيّر اسمهم. أضف كل اسم بكوده (أو في عمود «أسماء أخرى» لعميل موجود): ${list}${w.unmapped.length>15?' … والباقي في صفحة جودة البيانات':''}`);
+    const list = w.unmapped.slice(0,15).map(([n,c,k])=>`${custEsc(n)} (${fmtInt(c)} شحنة${k?' — كود مُستنتج '+custEsc(k):''})`).join('، ');
+    h += box(`${fmtInt(w.unmapped.length)} اسم عميل غير موجود في تاب CUSTOMER_CODES`, `هؤلاء مؤقتاً يُعرَّفون بالكود المُستنتج من أول رقم البوليصة (الكود المؤكد فقط، والذي عليه علامة ؟ غير مؤكد ويُحسب بالاسم). ثبّت كل واحد في التاب؛ أضف كل اسم بكوده (أو في عمود «أسماء أخرى» لعميل موجود): ${list}${w.unmapped.length>15?' … والباقي في صفحة جودة البيانات':''}`);
   }
-  if(w.conflicts.length) h += box('تعارض في تاب الأكواد', `نفس الاسم مكتوب بكودين مختلفين: ${w.conflicts.slice(0,5).map(c=>custEsc(c.name)+' ('+c.codes.join(' / ')+')').join('، ')} — اعتُمد الكود الأول.`);
+  if(w.conflicts.length) h += box('تعارض في تاب الأكواد', `نفس الاسم مكتوب بكودين مختلفين: ${w.conflicts.slice(0,5).map(c=>custEsc(c.name)+' ('+c.codes.join(' / ')+')').join('، ')} — لم يُنسب لأي كود؛ حدّد الكود الصحيح.`);
   return h;
 }
 function custRenderControls(ctlId, mode){

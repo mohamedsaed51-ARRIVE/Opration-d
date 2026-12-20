@@ -537,6 +537,20 @@ function customerMasterResolve_(master, rawName, awb) {
   return hit ? { client: hit.name, code: hit.code, mapped: true } : { client: name, code: "", mapped: false };
 }
 
+// Pure: يستنتج كود الراسل غير المسجل من الجزء الثابت في أول بوليصاته (الكود ثابت والتسلسل بعده يتغير).
+// lcp = أطول بداية مشتركة بين بوليصات الراسل، count = عدد بوليصاته. «sure» فقط لو الشحنات كثيرة والبداية = حروف + 4 إلى 6 أرقام.
+function customerInferCode_(lcp, count) {
+  var m = /^([A-Z]+)(\d+)/.exec(lcp || "");
+  if (!m || m[2].length < 4) return { code: "", sure: false };
+  if (m[2].length > 6) return { code: "", sure: false };
+  return { code: m[1] + m[2], sure: count >= 20 };
+}
+function customerLcp_(a, b) {
+  var n = Math.min(a.length, b.length), i = 0;
+  while (i < n && a.charAt(i) === b.charAt(i)) i++;
+  return a.substring(0, i);
+}
+
 // Menu: ينشئ تاب CUSTOMER_CODES (إن لم يوجد) ويملأ عمود «اسم العميل» بأسماء الراسلين الموجودة في شيتات الشهور — الكود تكتبه أنت.
 function setupCustomerCodesTab() {
   var ss = SpreadsheetApp.openById(SPREADSHEET_IDS[CUSTOMER_MASTER.quarter]);
@@ -1722,6 +1736,7 @@ function getMonthDashboardSummary(sheetName, params) {
 
   var customerMaster = summaryLoadCustomerMaster_();
   var unmappedClientCounts = {};
+  var inferStats = {}; // اسم غير مسجل -> { n, lcp } لاستنتاج الكود من أول رقم البوليصة
   var awbMap = {}; // awb -> latest row object (dedup, matches dedupeForKPI)
   var dupCount = 0;
   var invalidDates = 0;
@@ -1769,7 +1784,12 @@ function getMonthDashboardSummary(sheetName, params) {
     var clientRes = customerMasterResolve_(customerMaster, client, awb);
     var clientCode = clientRes.code;
     client = clientRes.client;
-    if (client && customerMaster.ok && !clientRes.mapped) unmappedClientCounts[client] = (unmappedClientCounts[client] || 0) + 1;
+    if (client && customerMaster.ok && !clientRes.mapped) {
+      unmappedClientCounts[client] = (unmappedClientCounts[client] || 0) + 1;
+      var awbU = awb.toUpperCase();
+      var st = inferStats[client];
+      if (!st) inferStats[client] = { n: 1, lcp: awbU }; else { st.n++; st.lcp = customerLcp_(st.lcp, awbU); }
+    }
     var province = summaryNormText(summaryGetField(row, idx, "province"));
     if (!province) missingProvince++;
     var area = summaryNormText(summaryGetField(row, idx, "area"));
@@ -1882,7 +1902,10 @@ function getMonthDashboardSummary(sheetName, params) {
     customerMasterOk: !!customerMaster.ok,
     customerMasterReason: customerMaster.ok ? "" : customerMaster.reason,
     customerMasterConflicts: customerMaster.conflicts || [],
-    unmappedClients: Object.keys(unmappedClientCounts).map(function (n) { return { name: n, rows: unmappedClientCounts[n] }; })
+    unmappedClients: Object.keys(unmappedClientCounts).map(function (n) {
+      var inf = customerInferCode_(inferStats[n] && inferStats[n].lcp, unmappedClientCounts[n]);
+      return { name: n, rows: unmappedClientCounts[n], inferredCode: inf.code, inferredSure: inf.sure };
+    })
       .sort(function (a, b) { return b.rows - a.rows; }).slice(0, 200),
     unmappedClientsCount: Object.keys(unmappedClientCounts).length,
     // Full reconciliation chain — every quantity is a plain count, never a
@@ -2352,12 +2375,18 @@ function summaryMergeDataQuality(dqList) {
   var truncated = false;
   var DQ_ALL_MONTHS_CAP = 1000;
   var recon = { physicalRows:0, fullyBlankRows:0, blankAwbRows:0, validAwbRows:0, duplicateExtraRows:0, uniqueShipments:0 };
-  var masterOk = true, masterKnown = true, masterReason = "", unmappedMap = {}, masterConflicts = [];
+  var masterOk = true, masterKnown = true, masterReason = "", unmappedMap = {}, unmappedMeta = {}, masterConflicts = [];
   for (var i = 0; i < dqList.length; i++) {
     var dq = dqList[i]; if (!dq) continue;
     if (dq.customerMasterOk === undefined) masterKnown = false;           // ملخص محفوظ قبل ربط الأكواد
     else if (!dq.customerMasterOk) { masterOk = false; masterReason = dq.customerMasterReason || masterReason; }
-    (dq.unmappedClients || []).forEach(function (u) { unmappedMap[u.name] = (unmappedMap[u.name] || 0) + (u.rows || 0); });
+    (dq.unmappedClients || []).forEach(function (u) {
+      var cur = unmappedMeta[u.name];
+      if (!cur) unmappedMeta[u.name] = { code: u.inferredCode || "", sure: !!u.inferredSure };
+      else if ((u.inferredCode || "") !== cur.code) { cur.sure = false; if (!cur.code) cur.code = u.inferredCode || ""; }
+      else if (!u.inferredSure) cur.sure = false;
+      unmappedMap[u.name] = (unmappedMap[u.name] || 0) + (u.rows || 0);
+    });
     if (dq.customerMasterConflicts && dq.customerMasterConflicts.length && !masterConflicts.length) masterConflicts = dq.customerMasterConflicts;
     totalRows += dq.totalRows||0; distinctAwb += dq.distinctAwb||0; dupAwbCount += dq.dupAwbCount||0;
     invalidDates += dq.invalidDates||0; missingBranch += dq.missingBranch||0; missingClient += dq.missingClient||0;
@@ -2391,7 +2420,7 @@ function summaryMergeDataQuality(dqList) {
     missingSlaData: missingSlaData,
     negativeCod: negativeCod, duplicateRecords: allDupRecords, duplicateRecordsTruncated: truncated,
     customerMasterOk: masterKnown ? masterOk : null, customerMasterReason: masterReason, customerMasterConflicts: masterConflicts,
-    unmappedClients: Object.keys(unmappedMap).map(function (n) { return { name: n, rows: unmappedMap[n] }; }).sort(function (a, b) { return b.rows - a.rows; }).slice(0, 200),
+    unmappedClients: Object.keys(unmappedMap).map(function (n) { return { name: n, rows: unmappedMap[n], inferredCode: unmappedMeta[n].code, inferredSure: unmappedMeta[n].sure }; }).sort(function (a, b) { return b.rows - a.rows; }).slice(0, 200),
     unmappedClientsCount: Object.keys(unmappedMap).length,
     reconciliation: recon
   };

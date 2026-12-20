@@ -4,8 +4,8 @@ const src = fs.readFileSync(__dirname + '/../Code.gs', 'utf8');
 function grab(name){ const i = src.indexOf('function ' + name + '('); assert(i >= 0, name); let d = 0, j = src.indexOf('{', i);
   for(let k = j; k < src.length; k++){ if(src[k]==='{') d++; else if(src[k]==='}'){ d--; if(!d) return src.slice(i, k+1); } } }
 const noteDecl = src.match(/var CUSTOMER_NAME_NOTE_RE_ = [^\n]*/)[0];
-const ctx = noteDecl + '\n' + ['summaryNormText','summaryNormalizeArabicForMatch_','customerMasterKey_','customerMasterBuild_','customerMasterResolve_','customerCodesFromAwb_'].map(grab).join('\n');
-const api = new Function(ctx + '\nreturn {customerMasterBuild_, customerMasterResolve_};')();
+const ctx = noteDecl + '\n' + ['summaryNormText','summaryNormalizeArabicForMatch_','customerMasterKey_','customerMasterBuild_','customerMasterResolve_','customerCodesFromAwb_','customerInferCode_','customerLcp_'].map(grab).join('\n');
+const api = new Function(ctx + '\nreturn {customerMasterBuild_, customerMasterResolve_, customerInferCode_, customerLcp_};')();
 
 const H = ['كود العميل','اسم العميل','أسماء أخرى (اختياري — افصل بينها بـ |)'];
 const m = api.customerMasterBuild_([H,
@@ -45,4 +45,12 @@ assert.strictEqual(api.customerMasterResolve_(m3,'Wallet','').ambiguous,true);
 assert.strictEqual(api.customerMasterResolve_(m3,'اسم جديد خالص','ARV6158984680').client,'Noula');
 assert.strictEqual(api.customerMasterResolve_(m3,'Soter - سوتير','AV134311999').code,'AV1343');
 assert.strictEqual(api.customerMasterResolve_(m3,'غريب','XYZ999912345').mapped,false);
+// استنتاج كود راسل جديد من الجزء الثابت في بوليصاته
+const awbs=[]; for(let i=0;i<30;i++) awbs.push('ARV630311'+(100+i*7)); // كود ARV6303 + تسلسل متغير
+let l=awbs[0]; awbs.forEach(a=>l=api.customerLcp_(l,a));
+const inf=api.customerInferCode_(l, awbs.length);
+assert.strictEqual(inf.sure,true); assert(inf.code.startsWith('ARV6303'));
+assert.strictEqual(api.customerInferCode_('ARV6303',5).sure,false);   // شحنات قليلة → غير مؤكد
+assert.strictEqual(api.customerInferCode_('ARV630311243',50).code,''); // بداية طويلة جداً (نطاق ضيق) → لا استنتاج
+assert.strictEqual(api.customerInferCode_('XX12',50).code,'');
 console.log('customer codes: all assertions passed');
