@@ -4,8 +4,8 @@ const src = fs.readFileSync(__dirname + '/../Code.gs', 'utf8');
 function grab(name){ const i = src.indexOf('function ' + name + '('); assert(i >= 0, name); let d = 0, j = src.indexOf('{', i);
   for(let k = j; k < src.length; k++){ if(src[k]==='{') d++; else if(src[k]==='}'){ d--; if(!d) return src.slice(i, k+1); } } }
 const noteDecl = src.match(/var CUSTOMER_NAME_NOTE_RE_ = [^\n]*/)[0];
-const ctx = noteDecl + '\n' + ['summaryNormText','summaryNormalizeArabicForMatch_','customerMasterKey_','customerMasterBuild_','customerMasterResolve_','customerCodesFromAwb_','customerInferCode_','customerLcp_'].map(grab).join('\n');
-const api = new Function(ctx + '\nreturn {customerMasterBuild_, customerMasterResolve_, customerInferCode_, customerLcp_};')();
+const ctx = noteDecl + '\n' + ['summaryNormText','summaryNormalizeArabicForMatch_','customerMasterKey_','customerMasterBuild_','customerMasterResolve_','customerCodesFromAwb_','customerInferCode_','customerLcp_','customerStripNote_'].map(grab).join('\n');
+const api = new Function(ctx + '\nreturn {customerMasterBuild_, customerMasterResolve_, customerInferCode_, customerLcp_, customerStripNote_};')();
 
 const H = ['كود العميل','اسم العميل','أسماء أخرى (اختياري — افصل بينها بـ |)'];
 const m = api.customerMasterBuild_([H,
@@ -53,4 +53,8 @@ assert.strictEqual(inf.sure,true); assert(inf.code.startsWith('ARV6303'));
 assert.strictEqual(api.customerInferCode_('ARV6303',5).sure,false);   // شحنات قليلة → غير مؤكد
 assert.strictEqual(api.customerInferCode_('ARV630311243',50).code,''); // بداية طويلة جداً (نطاق ضيق) → لا استنتاج
 assert.strictEqual(api.customerInferCode_('XX12',50).code,'');
+assert.strictEqual(api.customerStripNote_('شربيني اكاديمي برجاء الرجوع للحسابات قبل التعامل'),'شربيني اكاديمي');
+assert.strictEqual(api.customerStripNote_('Hair Tools Master (HTM) برجاء الرجوع للحسابات'),'Hair Tools Master (HTM)');
+assert.strictEqual(api.customerStripNote_('Wallet'),'Wallet');
+assert.strictEqual(api.customerMasterResolve_(api.customerMasterBuild_([H,['ARV6338','شربيني اكاديمي برجاء الرجوع للحسابات قبل التعامل','']]),'x','ARV633812345').client,'شربيني اكاديمي');
 console.log('customer codes: all assertions passed');

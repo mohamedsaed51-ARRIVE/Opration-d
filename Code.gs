@@ -452,6 +452,13 @@ function customerMasterKey_(name) {
   return summaryNormalizeArabicForMatch_(n).toLowerCase();
 }
 
+// الاسم المعروض بدون تنبيه «برجاء الرجوع للحسابات…» (الشيت الأصلي لا يتغير)
+function customerStripNote_(name) {
+  var n = summaryNormText(name);
+  var t = n.replace(CUSTOMER_NAME_NOTE_RE_, "").replace(/[\s(\-]+$/, "");
+  return t || n;
+}
+
 // Pure: builds the lookup from sheet values (header row + data rows) — testable without Apps Script.
 function customerMasterBuild_(values) {
   var out = { ok: false, reason: "", byName: {}, byCode: {}, codes: 0, names: 0, conflicts: [] };
@@ -470,7 +477,7 @@ function customerMasterBuild_(values) {
     var code = summaryNormText(row[cCode]);
     var name = summaryNormText(row[cName]);
     if (!code || !name) continue;
-    if (!canonical[code]) { canonical[code] = name; out.byCode[code.toUpperCase()] = { code: code, name: name }; out.codes++; }
+    if (!canonical[code]) { canonical[code] = customerStripNote_(name); out.byCode[code.toUpperCase()] = { code: code, name: canonical[code] }; out.codes++; }
     var names = [name];
     if (cAlias >= 0 && row[cAlias]) names = names.concat(String(row[cAlias]).split(/[|،\n]/));
     for (var n = 0; n < names.length; n++) {
@@ -1783,7 +1790,7 @@ function getMonthDashboardSummary(sheetName, params) {
     // ربط العميل بالكود: الاسم المعتمد لكوده يحلّ محل اسم الراسل المكتوب في الصف (يوحّد العميل لو تغيّر اسمه).
     var clientRes = customerMasterResolve_(customerMaster, client, awb);
     var clientCode = clientRes.code;
-    client = clientRes.client;
+    client = customerStripNote_(clientRes.client);
     if (client && customerMaster.ok && !clientRes.mapped) {
       unmappedClientCounts[client] = (unmappedClientCounts[client] || 0) + 1;
       var awbU = awb.toUpperCase();

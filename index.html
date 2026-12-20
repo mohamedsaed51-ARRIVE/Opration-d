@@ -2599,6 +2599,33 @@ function cachedSummaryMatchesSlaConfig(cachedSummary, requestedSlaConfigKey){
   return !!cachedSummary && cachedSummary.__slaConfigKey === requestedSlaConfigKey;
 }
 
+// حالة الملخصات المحفوظة على السيرفر (طلب خفيف) — تُستخدم لمعرفة هل نسخة المتصفح أقدم من آخر Rebuild.
+let SUMMARY_STATUS_MEMO = null;
+function fetchSummaryStatusMemo(){
+  if(SUMMARY_STATUS_MEMO && (Date.now() - SUMMARY_STATUS_MEMO.at) < 60000) return SUMMARY_STATUS_MEMO.p;
+  const p = (async ()=>{
+    try{
+      const res = await fetchWithTimeout(buildAppsScriptUrl({ action:'summaryStatus' }), {cache:'no-store'}, LIST_SHEETS_TIMEOUT_MS);
+      const j = await res.json();
+      const by = {}; ((j && j.months) || []).forEach(m=>{ if(m && m.month && m.generatedAt) by[m.month] = m.generatedAt; });
+      return by;
+    }catch(e){ return null; }
+  })();
+  SUMMARY_STATUS_MEMO = { at: Date.now(), p };
+  return p;
+}
+// true لو الملخص المحفوظ على السيرفر أحدث من النسخة المخزنة في المتصفح (مثلاً بعد Rebuild). أي فشل في الفحص = لا نُلغي الكاش.
+async function cachedSummaryIsOutdated(month, cached){
+  try{
+    if(!cached || !cached.generatedAt) return false;
+    const by = await fetchSummaryStatusMemo();
+    const srv = by && by[month];
+    if(!srv) return false;
+    const a = Date.parse(srv), b = Date.parse(cached.generatedAt);
+    return !isNaN(a) && !isNaN(b) && a > b;
+  }catch(e){ return false; }
+}
+
 async function ensureMonthSummaryCached(month, opts){
   opts = opts || {};
   // FIX: bypassing THIS function's own mem/IndexedDB cache is safe and
@@ -2622,7 +2649,7 @@ async function ensureMonthSummaryCached(month, opts){
     const cachedVal = monthSummaryMemCache.get(month);
     const cachedSavedAt = monthSummaryMemCacheSavedAt.get(month);
     const slaMatches = cachedSummaryMatchesSlaConfig(cachedVal, requestedSlaConfigKey);
-    if(isUsableCachedSummary(cachedVal, month) && isCacheFresh(cachedSavedAt) && slaMatches){
+    if(isUsableCachedSummary(cachedVal, month) && isCacheFresh(cachedSavedAt) && slaMatches && !(await cachedSummaryIsOutdated(month, cachedVal))){
       console.info('[CACHE HIT]', { month, source:'memory' });
       return { summary: normalizeEmptySummary(cachedVal), fromCache: true };
     }
@@ -2632,7 +2659,7 @@ async function ensureMonthSummaryCached(month, opts){
     const cachedIdb = await loadMonthSummaryFromIDB(month);
     if(cachedIdb && cachedIdb.summary){
       const slaMatches = cachedSummaryMatchesSlaConfig(cachedIdb.summary, requestedSlaConfigKey);
-      if(isUsableCachedSummary(cachedIdb.summary, month) && isCacheFresh(cachedIdb.savedAt) && slaMatches){
+      if(isUsableCachedSummary(cachedIdb.summary, month) && isCacheFresh(cachedIdb.savedAt) && slaMatches && !(await cachedSummaryIsOutdated(month, cachedIdb.summary))){
         normalizeEmptySummary(cachedIdb.summary);
         monthSummaryMemCache.set(month, cachedIdb.summary);
         monthSummaryMemCacheSavedAt.set(month, cachedIdb.savedAt);
@@ -6116,6 +6143,7 @@ function custYearOf(s){
   if(d && d.length && d[0].label){ const y = parseInt(String(d[0].label).slice(0,4), 10); if(!isNaN(y)) return y; }
   return new Date().getFullYear();
 }
+function custStripNote(n){ const t = String(n||'').replace(/[\s(\-]*(?:برجاء\s+)?الرجوع\s*(?:ل|إل|الي).*$/, '').replace(/[\s(\-]+$/, '').trim(); return t || String(n||'').trim(); }
 function custMapOf(s){
   const mm = new Map();
   if(!cmpHasData(s)) return mm;
@@ -6124,11 +6152,12 @@ function custMapOf(s){
   (((s.dataQuality||{}).unmappedClients)||[]).forEach(u=>{ if(u && u.inferredSure && u.inferredCode) inf.set(u.name, u.inferredCode); });
   (s.customerSummary||[]).forEach(r=>{
     if(!(r && r.name && r.shipments>0)) return;
-    const key = inf.has(r.name) ? 'code:'+inf.get(r.name) : r.name;
+    const base = custStripNote(r.name);   // يعرض الاسم بدون «برجاء الرجوع للحسابات…» (وبدمج النسخ القديمة التي تحمله)
+    const key = inf.has(r.name) ? 'code:'+inf.get(r.name) : base;
     const cur = mm.get(key);
-    if(!cur){ mm.set(key, Object.assign({}, r, { names:[r.name], _top:r.shipments })); return; }
+    if(!cur){ mm.set(key, Object.assign({}, r, { name:base, names:[r.name], _top:r.shipments })); return; }
     cur.names.push(r.name);
-    if(r.shipments > cur._top){ cur._top = r.shipments; cur.name = r.name; }
+    if(r.shipments > cur._top){ cur._top = r.shipments; cur.name = base; }
     cur.shipments += r.shipments; cur.delivered = (cur.delivered||0) + (r.delivered||0);
     if(typeof cur.deliveredShipCost === 'number' && typeof r.deliveredShipCost === 'number') cur.deliveredShipCost += r.deliveredShipCost; else cur.deliveredShipCost = undefined;
   });
