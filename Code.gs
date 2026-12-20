@@ -433,6 +433,108 @@ var SUMMARY_COLUMN_ALIASES = {
   shipCost:    ["تكلفة الشحن", "Shipping Cost"]
 };
 
+// ============================================================
+// CUSTOMER CODES MASTER — ربط العميل بالكود (تاب CUSTOMER_CODES)
+// ============================================================
+// اسم الراسل يتغير مع الوقت، فالهوية الثابتة هي «كود العميل». التاب (في ملف CUSTOMER_MASTER.quarter) يحتوي:
+//   كود العميل | اسم العميل (الاسم المعتمد للعرض) | أسماء أخرى (اختياري — أسماء قديمة/بديلة مفصولة بـ | أو ،)
+// كل اسم راسل في الشيتات الخام يُبحث عنه هنا: إن وُجد يُستبدل بالاسم المعتمد لكوده (فيُحسب عميلًا واحدًا مهما تغيّر اسمه
+// في الشيت) — وإن لم يوجد يبقى كما هو ويُسجَّل في dataQuality.unmappedClients فيظهر تحذير في اللوحة.
+// الأكواد لا تُخمَّن: لا يُستنتج كود لأي اسم غير مكتوب في التاب.
+var CUSTOMER_MASTER = { quarter: "Q4", tab: "CUSTOMER_CODES", headers: ["كود العميل", "اسم العميل", "أسماء أخرى (اختياري — افصل بينها بـ |)"] };
+var CUSTOMER_MASTER_MEMO_ = null;
+
+function customerMasterKey_(name) {
+  return summaryNormalizeArabicForMatch_(summaryNormText(name)).toLowerCase();
+}
+
+// Pure: builds the lookup from sheet values (header row + data rows) — testable without Apps Script.
+function customerMasterBuild_(values) {
+  var out = { ok: false, reason: "", byName: {}, codes: 0, names: 0, conflicts: [] };
+  if (!values || values.length < 2) { out.reason = "empty"; return out; }
+  var head = values[0].map(function (h) { return summaryNormalizeArabicForMatch_(summaryNormText(h)); });
+  var cCode = -1, cName = -1, cAlias = -1;
+  for (var h = 0; h < head.length; h++) {
+    if (cAlias < 0 && head[h].indexOf("اسماء") !== -1) cAlias = h;
+    else if (cCode < 0 && head[h].indexOf("كود") !== -1) cCode = h;
+    else if (cName < 0 && head[h].indexOf("اسم") !== -1) cName = h;
+  }
+  if (cCode < 0 || cName < 0) { out.reason = "bad_headers"; return out; }
+  var canonical = {}; // code -> official name (first row for that code)
+  for (var r = 1; r < values.length; r++) {
+    var row = values[r];
+    var code = summaryNormText(row[cCode]);
+    var name = summaryNormText(row[cName]);
+    if (!code || !name) continue;
+    if (!canonical[code]) { canonical[code] = name; out.codes++; }
+    var names = [name];
+    if (cAlias >= 0 && row[cAlias]) names = names.concat(String(row[cAlias]).split(/[|،\n]/));
+    for (var n = 0; n < names.length; n++) {
+      var nm = summaryNormText(names[n]);
+      if (!nm) continue;
+      var k = customerMasterKey_(nm);
+      var prev = out.byName[k];
+      if (prev && prev.code !== code) { out.conflicts.push({ name: nm, codes: [prev.code, code] }); continue; }
+      if (!prev) { out.byName[k] = { code: code, name: canonical[code] }; out.names++; }
+    }
+  }
+  out.ok = out.codes > 0;
+  if (!out.ok) out.reason = "empty";
+  return out;
+}
+
+function summaryLoadCustomerMaster_() {
+  if (CUSTOMER_MASTER_MEMO_) return CUSTOMER_MASTER_MEMO_;
+  var out;
+  try {
+    var ss = SpreadsheetApp.openById(SPREADSHEET_IDS[CUSTOMER_MASTER.quarter]);
+    var sh = ss.getSheetByName(CUSTOMER_MASTER.tab);
+    if (!sh) out = { ok: false, reason: "missing_tab", byName: {}, codes: 0, names: 0, conflicts: [] };
+    else out = customerMasterBuild_(sh.getDataRange().getValues());
+  } catch (e) {
+    out = { ok: false, reason: "error: " + String(e && e.message ? e.message : e), byName: {}, codes: 0, names: 0, conflicts: [] };
+  }
+  CUSTOMER_MASTER_MEMO_ = out;
+  return out;
+}
+
+// Pure: resolve one raw sender name against the master. Returns { client, code, mapped }.
+function customerMasterResolve_(master, rawName) {
+  var name = summaryNormText(rawName);
+  if (!name || !master || !master.ok) return { client: name, code: "", mapped: false };
+  var hit = master.byName[customerMasterKey_(name)];
+  return hit ? { client: hit.name, code: hit.code, mapped: true } : { client: name, code: "", mapped: false };
+}
+
+// Menu: ينشئ تاب CUSTOMER_CODES (إن لم يوجد) ويملأ عمود «اسم العميل» بأسماء الراسلين الموجودة في شيتات الشهور — الكود تكتبه أنت.
+function setupCustomerCodesTab() {
+  var ss = SpreadsheetApp.openById(SPREADSHEET_IDS[CUSTOMER_MASTER.quarter]);
+  var sh = ss.getSheetByName(CUSTOMER_MASTER.tab);
+  if (sh && sh.getLastRow() > 1) {
+    SpreadsheetApp.getActive().toast("التاب موجود وبه بيانات — لم يُغيَّر شيء.", "CUSTOMER_CODES", 8);
+    return { created: false };
+  }
+  if (!sh) sh = ss.insertSheet(CUSTOMER_MASTER.tab);
+  sh.getRange(1, 1, 1, 3).setValues([CUSTOMER_MASTER.headers]).setFontWeight("bold");
+  sh.setFrozenRows(1);
+  var counts = {};
+  ss.getSheets().forEach(function (w) {
+    if (MONTH_ORDER.indexOf(w.getName()) === -1 || w.getLastRow() < 2) return;
+    var headers = w.getRange(1, 1, 1, w.getLastColumn()).getValues()[0];
+    var colMap = summaryDetectColumnMap(headers);
+    var ci = headers.indexOf(colMap.client);
+    if (ci < 0) return;
+    w.getRange(2, ci + 1, w.getLastRow() - 1, 1).getValues().forEach(function (r) {
+      var nm = summaryNormText(r[0]);
+      if (nm) counts[nm] = (counts[nm] || 0) + 1;
+    });
+  });
+  var names = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; });
+  if (names.length) sh.getRange(2, 2, names.length, 1).setValues(names.map(function (n) { return [n]; }));
+  SpreadsheetApp.getActive().toast("تم إنشاء التاب وإدراج " + names.length + " اسم راسل (مرتبة بعدد الشحنات). اكتب كود كل عميل في العمود A.", "CUSTOMER_CODES", 15);
+  return { created: true, names: names.length };
+}
+
 var SUMMARY_STATUS_MAP = {
   delivered: ["تسليم ناجح", "التسليم ناجح"], // both spellings observed in real sheet data (June) map to the same bucket
   returned:  ["مرتجعات"],
@@ -1581,6 +1683,8 @@ function getMonthDashboardSummary(sheetName, params) {
   // ============================================================
   var tNormalizeStart = new Date().getTime();
 
+  var customerMaster = summaryLoadCustomerMaster_();
+  var unmappedClientCounts = {};
   var awbMap = {}; // awb -> latest row object (dedup, matches dedupeForKPI)
   var dupCount = 0;
   var invalidDates = 0;
@@ -1624,6 +1728,11 @@ function getMonthDashboardSummary(sheetName, params) {
     if (!branch) missingBranch++;
     var client = summaryNormText(summaryGetField(row, idx, "client"));
     if (!client) missingClient++;
+    // ربط العميل بالكود: الاسم المعتمد لكوده يحلّ محل اسم الراسل المكتوب في الصف (يوحّد العميل لو تغيّر اسمه).
+    var clientRes = customerMasterResolve_(customerMaster, client);
+    var clientCode = clientRes.code;
+    client = clientRes.client;
+    if (client && customerMaster.ok && !clientRes.mapped) unmappedClientCounts[client] = (unmappedClientCounts[client] || 0) + 1;
     var province = summaryNormText(summaryGetField(row, idx, "province"));
     if (!province) missingProvince++;
     var area = summaryNormText(summaryGetField(row, idx, "area"));
@@ -1662,7 +1771,7 @@ function getMonthDashboardSummary(sheetName, params) {
     if (bucket === "delivered" && slaDays === null) missingSlaData++; // Data Quality section 10 — delivered but no usable SLA end date
 
     var rec = {
-      awb: awb, client: client, province: province, area: area, branch: branch,
+      awb: awb, client: client, clientCode: clientCode, province: province, area: area, branch: branch,
       status: status, bucket: bucket, kind: kind, finalStatus: finalStatus,
       pickup: pickup, lastStatus: lastStatus, deliveryDate: deliveryDate, slaDays: slaDays, slaEndSource: slaEndSource, cod: cod, shipCost: shipCost,
       attemptCat: attemptCat
@@ -1732,6 +1841,13 @@ function getMonthDashboardSummary(sheetName, params) {
     negativeCod: negativeCod,
     duplicateRecords: duplicateRecords,
     duplicateRecordsTruncated: duplicateRecordsTruncated,
+    // ربط العملاء بالأكواد (تاب CUSTOMER_CODES): أسماء راسلين غير موجودة في التاب = تحذير في اللوحة
+    customerMasterOk: !!customerMaster.ok,
+    customerMasterReason: customerMaster.ok ? "" : customerMaster.reason,
+    customerMasterConflicts: customerMaster.conflicts || [],
+    unmappedClients: Object.keys(unmappedClientCounts).map(function (n) { return { name: n, rows: unmappedClientCounts[n] }; })
+      .sort(function (a, b) { return b.rows - a.rows; }).slice(0, 200),
+    unmappedClientsCount: Object.keys(unmappedClientCounts).length,
     // Full reconciliation chain — every quantity is a plain count, never a
     // guess: physicalRows === fullyBlankRows + blankAwbRows + validAwbRows,
     // and validAwbRows === duplicateExtraRows + uniqueShipments.
@@ -2199,8 +2315,13 @@ function summaryMergeDataQuality(dqList) {
   var truncated = false;
   var DQ_ALL_MONTHS_CAP = 1000;
   var recon = { physicalRows:0, fullyBlankRows:0, blankAwbRows:0, validAwbRows:0, duplicateExtraRows:0, uniqueShipments:0 };
+  var masterOk = true, masterKnown = true, masterReason = "", unmappedMap = {}, masterConflicts = [];
   for (var i = 0; i < dqList.length; i++) {
     var dq = dqList[i]; if (!dq) continue;
+    if (dq.customerMasterOk === undefined) masterKnown = false;           // ملخص محفوظ قبل ربط الأكواد
+    else if (!dq.customerMasterOk) { masterOk = false; masterReason = dq.customerMasterReason || masterReason; }
+    (dq.unmappedClients || []).forEach(function (u) { unmappedMap[u.name] = (unmappedMap[u.name] || 0) + (u.rows || 0); });
+    if (dq.customerMasterConflicts && dq.customerMasterConflicts.length && !masterConflicts.length) masterConflicts = dq.customerMasterConflicts;
     totalRows += dq.totalRows||0; distinctAwb += dq.distinctAwb||0; dupAwbCount += dq.dupAwbCount||0;
     invalidDates += dq.invalidDates||0; missingBranch += dq.missingBranch||0; missingClient += dq.missingClient||0;
     missingProvince += dq.missingProvince||0; unknownStatusCount += dq.unknownStatusCount||0; negativeCod += dq.negativeCod||0;
@@ -2232,6 +2353,9 @@ function summaryMergeDataQuality(dqList) {
     unknownStatusBreakdown: summaryUnknownStatusBreakdown_(unknownStatusCounts),
     missingSlaData: missingSlaData,
     negativeCod: negativeCod, duplicateRecords: allDupRecords, duplicateRecordsTruncated: truncated,
+    customerMasterOk: masterKnown ? masterOk : null, customerMasterReason: masterReason, customerMasterConflicts: masterConflicts,
+    unmappedClients: Object.keys(unmappedMap).map(function (n) { return { name: n, rows: unmappedMap[n] }; }).sort(function (a, b) { return b.rows - a.rows; }).slice(0, 200),
+    unmappedClientsCount: Object.keys(unmappedMap).length,
     reconciliation: recon
   };
 }
@@ -4500,6 +4624,7 @@ function onOpen() {
     .addItem("Age Report: Update Current Quarter Summary", "updateCurrentQuarterAgeSnapshots")
     .addItem("Age Report: Build Missing Months Summary", "buildMissingAgeSnapshots")
     .addItem("Age Report: Update All Months Summary", "buildAllAgeSnapshots")
+    .addItem("Customer Codes: Create tab (تاب أكواد العملاء)", "setupCustomerCodesTab")
     .addItem("List Status Names (أسماء الحالات)", "listStatusNames")
     .addItem("List Missing-SLA Shipments (شحنات بدون بيانات SLA)", "listMissingSlaShipments")
     .addItem("Profile Columns (الأعمدة)", "profileColumns")

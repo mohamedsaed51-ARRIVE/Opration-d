@@ -6147,7 +6147,7 @@ async function custChangeRows(mode){
   }
   const need = new Set(); pairs.forEach(p=>{ need.add(p.m); if(p.prev) need.add(p.prev); });
   const sums = await custLoadSummaries([...need]);
-  return pairs.map(({ m, prev })=>{
+  const rowsOut = pairs.map(({ m, prev })=>{
     const hasCur = cmpHasData(sums[m]), hasPrev = !!(prev && prev !== m && cmpHasData(sums[prev]));
     const cur = custMapOf(sums[m]);
     const o = { month:m, prev, hasCur, hasPrev, active:cur.size, newList:[], stoppedList:[], newShipments:0, newDelivered:0, newShipCost:0, stoppedShipments:0, stoppedDelivered:0, stoppedShipCost:0, costOk:true, prevTotal:0, year:custYearOf(sums[m]), prevYear:custYearOf(sums[prev]) };
@@ -6161,6 +6161,33 @@ async function custChangeRows(mode){
     o.stoppedList.forEach(x=>{ o.stoppedShipments += x.shipments; o.stoppedDelivered += x.delivered; if(typeof x.shipCost === 'number') o.stoppedShipCost += x.shipCost; else o.costOk = false; });
     return o;
   });
+  rowsOut.codeWarn = custCodeWarning(sums, pairs);
+  return rowsOut;
+}
+// تحذير ربط العملاء بالأكواد (تاب CUSTOMER_CODES): العميل يُعرَّف بكوده لا باسمه. أي اسم راسل غير موجود في التاب قد يظهر
+// كعميل «جديد» أو «متوقف» بالخطأ لو تغيّر اسمه، والملخص المحفوظ قبل الربط لا يحمل الأكواد أصلًا.
+function custCodeWarning(sums, pairs){
+  const months = [...new Set(pairs.flatMap(p=>[p.m, p.prev].filter(Boolean)))].filter(m=>cmpHasData(sums[m]));
+  const dqs = months.map(m=>({ m, dq:(sums[m] && sums[m].dataQuality) || null }));
+  const old = dqs.filter(x=>!x.dq || x.dq.customerMasterOk === undefined || x.dq.customerMasterOk === null).map(x=>x.m);
+  const noTab = dqs.filter(x=>x.dq && x.dq.customerMasterOk === false);
+  const unmapped = new Map();
+  dqs.forEach(x=>((x.dq && x.dq.unmappedClients)||[]).forEach(u=>unmapped.set(u.name, (unmapped.get(u.name)||0) + (u.rows||0))));
+  const conflicts = dqs.flatMap(x=>(x.dq && x.dq.customerMasterConflicts)||[]);
+  return { old, noTab: noTab.length ? (noTab[0].dq.customerMasterReason || 'empty') : '', unmapped:[...unmapped.entries()].sort((a,b)=>b[1]-a[1]), conflicts };
+}
+function custCodeWarnHtml(w){
+  if(!w) return '';
+  const box = (t,body)=>`<div class="card-sub" style="margin:8px 0;padding:10px 12px;border:1px solid #d97706;background:#fffbeb;border-radius:8px;color:#92400e;"><b>⚠ ${t}</b>${body?'<div style="margin-top:4px;">'+body+'</div>':''}</div>`;
+  let h = '';
+  if(w.noTab) h += box('ربط العملاء بالأكواد غير مفعّل', `تاب <b>CUSTOMER_CODES</b> غير موجود أو فاضي (${custEsc(w.noTab)}) — العملاء الجدد والمتوقفون محسوبون بالاسم. من قائمة ARRIVE Dashboard شغّل «Customer Codes: Create tab» ثم اكتب كود كل عميل.`);
+  if(w.old.length) h += box('ملخصات قديمة بدون أكواد', `الشهور (${w.old.map(m=>custEsc(monthDisplayName(m))).join('، ')}) محفوظة قبل ربط الأكواد؛ نفّذ «Rebuild ALL Summaries» لتُحسب بالكود.`);
+  if(w.unmapped.length){
+    const list = w.unmapped.slice(0,15).map(([n,c])=>`${custEsc(n)} (${fmtInt(c)} شحنة)`).join('، ');
+    h += box(`${fmtInt(w.unmapped.length)} اسم عميل غير موجود في تاب CUSTOMER_CODES`, `هؤلاء قد يظهرون كعملاء جدد/متوقفين بالخطأ إذا تغيّر اسمهم. أضف كل اسم بكوده (أو في عمود «أسماء أخرى» لعميل موجود): ${list}${w.unmapped.length>15?' … والباقي في صفحة جودة البيانات':''}`);
+  }
+  if(w.conflicts.length) h += box('تعارض في تاب الأكواد', `نفس الاسم مكتوب بكودين مختلفين: ${w.conflicts.slice(0,5).map(c=>custEsc(c.name)+' ('+c.codes.join(' / ')+')').join('، ')} — اعتُمد الكود الأول.`);
+  return h;
 }
 function custRenderControls(ctlId, mode){
   const el = document.getElementById(ctlId); if(!el) return;
@@ -6188,6 +6215,7 @@ async function renderCustChangeTab(mode){
   if(rows && rows.needTarget){ body.innerHTML = '<div class="mgmt-empty-note">اختر «الشهر» من القائمة أعلاه (أو من قائمة الشهر أعلى الصفحة) ثم الشهر الذي تقارنه به.</div>'; sub.textContent = ''; return; }
   if(rows.length === 1 && rows[0].prev === rows[0].month){ body.innerHTML = '<div class="mgmt-empty-note">اختر شهرين مختلفين للمقارنة.</div>'; sub.textContent = ''; return; }
   CUSTCHG_LAST[mode] = rows;
+  const codeWarnHtml = custCodeWarnHtml(rows.codeWarn);
   { const pid = { new:'newcust', stopped:'stopcust', cmp:'custcmp' }[mode];
     const pdfB = document.getElementById(pid+'PdfBtn'), xB = document.getElementById(pid+'XlsxBtn');
     if(pdfB){ pdfB.disabled = false; pdfB.onclick = ()=>custExportPdf(mode); }
@@ -6209,14 +6237,14 @@ async function renderCustChangeTab(mode){
     const kp = `<div class="mgmt-mini-kpis">${kpi('عدد العملاء الجدد', fmtInt(all.length))}${kpi('شحناتهم', fmtInt(ns))}${kpi('تسليماتهم', fmtInt(nd))}${kpi('نسبة تسليمهم', pc(nd, ns))}</div>`;
     const trs = all.length ? all.map(x=>`<tr><td>${x.name}</td><td>${mdn(x.month)}</td><td>${mdn(x.prev)}</td><td>${fmtInt(x.shipments)}</td><td>${fmtInt(x.delivered)}</td><td>${fmtPct(x.deliveryRate)}</td><td>${fmtPct(x.successRate)}</td></tr>`).join('')
       : '<tr><td colspan="7" class="mgmt-empty-note">لا يوجد عملاء جدد.</td></tr>';
-    body.innerHTML = kp + tbl(['العميل','شهر البداية','قورن بشهر','شحنات الشهر','التسليمات','نسبة التسليم','نسبة الوصول'], trs) + note;
+    body.innerHTML = codeWarnHtml + kp + tbl(['العميل','شهر البداية','قورن بشهر','شحنات الشهر','التسليمات','نسبة التسليم','نسبة الوصول'], trs) + note;
   } else if(mode === 'stopped'){
     sub.textContent = 'عميل متوقف = كان له شحنات في الشهر السابق ولا توجد له أي شحنات في هذا الشهر. الأرقام هي شحناته في آخر شهر نشاط. ' + scope;
     const all = comparable.flatMap(r=>r.stoppedList.map(x=>Object.assign({ prevTotal:r.prevTotal }, x))), sd = sum('stoppedDelivered'), ss = sum('stoppedShipments');
     const kp = `<div class="mgmt-mini-kpis">${kpi('عدد العملاء المتوقفين', fmtInt(all.length))}${kpi('شحناتهم في آخر شهر نشاط', fmtInt(ss))}${kpi('تسليماتهم', fmtInt(sd))}${kpi('نسبة تسليمهم', pc(sd, ss))}</div>`;
     const trs = all.length ? all.map(x=>`<tr><td>${x.name}</td><td>${mdn(x.month)}</td><td>${mdn(x.prevMonth)}</td><td>${fmtInt(x.shipments)}</td><td>${fmtInt(x.delivered)}</td><td>${fmtPct(x.deliveryRate)}</td><td>${pc(x.shipments, x.prevTotal)}</td></tr>`).join('')
       : '<tr><td colspan="7" class="mgmt-empty-note">لا يوجد عملاء متوقفون.</td></tr>';
-    body.innerHTML = kp + tbl(['العميل','توقف في شهر','آخر شهر نشاط','شحنات آخر شهر','التسليمات','نسبة التسليم','حصته من شحنات الشهر السابق'], trs) + note;
+    body.innerHTML = codeWarnHtml + kp + tbl(['العميل','توقف في شهر','آخر شهر نشاط','شحنات آخر شهر','التسليمات','نسبة التسليم','حصته من شحنات الشهر السابق'], trs) + note;
   } else {
     sub.textContent = 'كل شهر مقارَن بالشهر السابق له: كم عميل توقف وبكم شحنة (شحناته في الشهر السابق)، وكم عميل جديد دخل وبكم شحنة.';
     const dash = '<td>—</td>';
@@ -6229,7 +6257,7 @@ async function renderCustChangeTab(mode){
     const tot = comparable.length ? `<tr class="age-total"><td>إجمالي الفترة</td><td>—</td><td>—</td><td>${cl('new',cnt('newList'),'')}</td><td>${fmtInt(sum('newShipments'))}</td><td>${fmtInt(sum('newDelivered'))}</td><td>${costAll?fmtInt(sum('newShipCost')):'—'}</td><td>${cl('stopped',cnt('stoppedList'),'')}</td><td>${fmtInt(sum('stoppedShipments'))}</td><td>${costAll?fmtInt(sum('stoppedShipCost')):'—'}</td><td>${sg(cnt('newList') - cnt('stoppedList'))}</td><td>${sg(sum('newShipments') - sum('stoppedShipments'))}</td></tr>` : '';
     const costNote = comparable.length && !costAll ? '<div class="card-sub" style="margin-top:8px;">مصاريف الشحن (—) غير متاحة لشهور محفوظة قبل إضافة هذا العمود — أعد بناء ملخص هذه الشهور من تاب الإعدادات لتظهر. المصاريف = تكلفة الشحن للشحنات المسلّمة (التسليم الناجح) فقط.</div>' : '<div class="card-sub" style="margin-top:8px;">مصاريف الشحن = مجموع «تكلفة الشحن» للشحنات المسلّمة (التسليم الناجح) فقط.</div>';
     const kp = `<div class="mgmt-mini-kpis">${kpi('عملاء فقدناهم', fmtInt(cnt('stoppedList')))}${kpi('شحنات فُقدت (مع المتوقفين)', fmtInt(sum('stoppedShipments')))}${kpi('عملاء جدد', fmtInt(cnt('newList')))}${kpi('شحنات العملاء الجدد', fmtInt(sum('newShipments')))}</div>`;
-    body.innerHTML = kp + tbl(['الشهر','مقارنةً بـ','العملاء النشطون','عملاء جدد','شحناتهم','تسليماتهم','مصاريف شحن التسليمات (جدد)','عملاء متوقفون','شحنات كانت لهم','مصاريف شحن تسليماتهم (متوقفون)','صافي العملاء','صافي الشحنات'], trs + tot) + costNote + note;
+    body.innerHTML = codeWarnHtml + kp + tbl(['الشهر','مقارنةً بـ','العملاء النشطون','عملاء جدد','شحناتهم','تسليماتهم','مصاريف شحن التسليمات (جدد)','عملاء متوقفون','شحنات كانت لهم','مصاريف شحن تسليماتهم (متوقفون)','صافي العملاء','صافي الشحنات'], trs + tot) + costNote + note;
     body.onclick = (e)=>{
       const b = e.target.closest && e.target.closest('button[data-cust-list]'); if(!b) return;
       custShowNamesModal(b.dataset.custList, b.dataset.custMonth, comparable);
@@ -7578,6 +7606,7 @@ function renderDqTabFromServer(serverSummary){
     {n:fmtInt(dq.invalidDates), l:'تواريخ استلام غير صالحة', cls: dq.invalidDates>0?'bad':'ok'},
     {n:fmtInt(dq.missingBranch), l:'صفوف بدون فرع', cls: dq.missingBranch>0?'warn':'ok'},
     {n:fmtInt(dq.missingProvince), l:'صفوف بدون محافظة', cls: dq.missingProvince>0?'warn':'ok'},
+    {n:(dq.customerMasterOk===false ? 'غير مفعّل' : dq.customerMasterOk==null ? 'يلزم إعادة البناء' : fmtInt(dq.unmappedClientsCount||0)), l:'عملاء غير موجودين في تاب CUSTOMER_CODES'+((dq.unmappedClients||[]).length?': '+dq.unmappedClients.slice(0,5).map(u=>u.name).join('، '):''), cls: (dq.customerMasterOk!==true || dq.unmappedClientsCount>0)?'warn':'ok'},
     {n:fmtInt(dq.unknownStatusCount), l:'حالات غير مصنفة (Unknown Status)', cls: dq.unknownStatusCount>0?'bad':'ok'},
     {n:fmtInt(dq.negativeCod), l:'قيم سالبة في مبلغ التحصيل', cls: dq.negativeCod>0?'warn':'ok'},
     // "Missing SLA Data" (section 10): delivered shipments with no usable

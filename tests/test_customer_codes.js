@@ -1,0 +1,32 @@
+// node tests/test_customer_codes.js — منطق ربط العميل بالكود (CUSTOMER_CODES) بالدوال الحقيقية من Code.gs
+const fs = require('fs'), assert = require('assert');
+const src = fs.readFileSync(__dirname + '/../Code.gs', 'utf8');
+function grab(name){ const i = src.indexOf('function ' + name + '('); assert(i >= 0, name); let d = 0, j = src.indexOf('{', i);
+  for(let k = j; k < src.length; k++){ if(src[k]==='{') d++; else if(src[k]==='}'){ d--; if(!d) return src.slice(i, k+1); } } }
+const ctx = ['summaryNormText','summaryNormalizeArabicForMatch_','customerMasterKey_','customerMasterBuild_','customerMasterResolve_'].map(grab).join('\n');
+const api = new Function(ctx + '\nreturn {customerMasterBuild_, customerMasterResolve_};')();
+
+const H = ['كود العميل','اسم العميل','أسماء أخرى (اختياري — افصل بينها بـ |)'];
+const m = api.customerMasterBuild_([H,
+  ['C100','Noula - نولا','نولا القديم | Noula Fashion'],
+  ['C200','Twear - تي وير',''],
+  ['C100','Noula New',''],            // نفس الكود باسم جديد → اسم إضافي لنفس العميل، المعتمد يبقى الأول
+  ['C300','HOMIFY',''],
+  ['C400','Twear - تي وير','']        // نفس الاسم بكود مختلف → تعارض يُبلَّغ عنه ولا يُستبدل
+]);
+assert(m.ok); assert.strictEqual(m.codes, 4);
+assert.deepStrictEqual(m.conflicts.map(c=>c.name), ['Twear - تي وير']);
+
+// تغيّر الاسم لا يغيّر هوية العميل
+const a = api.customerMasterResolve_(m, 'Noula - نولا'), b = api.customerMasterResolve_(m, 'Noula New'), c = api.customerMasterResolve_(m, 'نولا القديم');
+assert.deepStrictEqual([a.code,b.code,c.code], ['C100','C100','C100']);
+assert.deepStrictEqual([a.client,b.client,c.client], ['Noula - نولا','Noula - نولا','Noula - نولا']);
+// مسافات وحروف عربية متشابهة وحالة الأحرف لا تكسر المطابقة
+assert.strictEqual(api.customerMasterResolve_(m, '  homify ').code, 'C300');
+// اسم غير موجود → لا يُخمَّن له كود ويبقى كما هو
+const u = api.customerMasterResolve_(m, 'عميل غير مسجل');
+assert.deepStrictEqual(u, { client: 'عميل غير مسجل', code: '', mapped: false });
+// التاب غير موجود/فاضي → لا استبدال
+assert.strictEqual(api.customerMasterBuild_([H]).ok, false);
+assert.deepStrictEqual(api.customerMasterResolve_({ok:false}, ' X '), { client: 'X', code: '', mapped: false });
+console.log('customer codes: all assertions passed');

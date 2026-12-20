@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased] — ربط العملاء بالكود (تاب CUSTOMER_CODES) بدل الاسم
+### Added
+- `Code.gs`: تاب `CUSTOMER_CODES` في ملف Q4 (الأعمدة: كود العميل | اسم العميل المعتمد | أسماء أخرى مفصولة بـ `|`). كل اسم راسل في الشيتات الخام يُستبدل بالاسم المعتمد لكوده وقت بناء الملخص، فلو تغيّر اسم العميل لا يظهر «جديد» ولا «متوقف». الدوال: `customerMasterBuild_` / `customerMasterResolve_` / `summaryLoadCustomerMaster_` وقائمة `Customer Codes: Create tab` (`setupCustomerCodesTab`) التي تنشئ التاب وتملأ أسماء الراسلين الحاليين لتكتب أكوادها.
+- `dataQuality`: `unmappedClients` / `unmappedClientsCount` / `customerMasterOk` / `customerMasterConflicts`. الاسم غير الموجود في التاب لا يُخمَّن له كود ويبقى كما هو.
+- `index.html`: تحذير أعلى صفحات «العملاء الجدد/المتوقفون/المقارنة» (تاب غير موجود، ملخصات قديمة بلا أكواد، أسماء غير مسجلة، تعارض أكواد) وكارت في «جودة البيانات».
+- `tests/test_customer_codes.js`.
+- **يلزم:** نشر `Code.gs` (New version) ثم «Rebuild ALL Summaries» — الملخصات المحفوظة قبل ذلك لا تحمل الربط. لم يُختبر داخل Apps Script الحقيقي.
+
 ## [Unreleased] — تشخيص تنبيه «شهور مبنية بإعدادات سابقة»
 ### Added
 - `Code.gs`: فحص للقراءة فقط `?action=summaryStatus` (ومن المحرر `logSummaryStatus`): لكل شهر هل له ملخص محفوظ، متى بُني، وهل يطابق الإعدادات المحفوظة في نفس مشروع Apps Script، مع سبب عدم المطابقة بالتحديد و`scriptId`.
