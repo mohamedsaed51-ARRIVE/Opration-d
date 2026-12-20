@@ -454,7 +454,7 @@ function customerMasterKey_(name) {
 
 // Pure: builds the lookup from sheet values (header row + data rows) — testable without Apps Script.
 function customerMasterBuild_(values) {
-  var out = { ok: false, reason: "", byName: {}, codes: 0, names: 0, conflicts: [] };
+  var out = { ok: false, reason: "", byName: {}, byCode: {}, codes: 0, names: 0, conflicts: [] };
   if (!values || values.length < 2) { out.reason = "empty"; return out; }
   var head = values[0].map(function (h) { return summaryNormalizeArabicForMatch_(summaryNormText(h)); });
   var cCode = -1, cName = -1, cAlias = -1;
@@ -470,7 +470,7 @@ function customerMasterBuild_(values) {
     var code = summaryNormText(row[cCode]);
     var name = summaryNormText(row[cName]);
     if (!code || !name) continue;
-    if (!canonical[code]) { canonical[code] = name; out.codes++; }
+    if (!canonical[code]) { canonical[code] = name; out.byCode[code.toUpperCase()] = { code: code, name: name }; out.codes++; }
     var names = [name];
     if (cAlias >= 0 && row[cAlias]) names = names.concat(String(row[cAlias]).split(/[|،\n]/));
     for (var n = 0; n < names.length; n++) {
@@ -478,7 +478,12 @@ function customerMasterBuild_(values) {
       if (!nm) continue;
       var k = customerMasterKey_(nm);
       var prev = out.byName[k];
-      if (prev && prev.code !== code) { out.conflicts.push({ name: nm, codes: [prev.code, code] }); continue; }
+      // نفس الاسم بكودين مختلفين: لا يُدمج ولا يُنسب لأي كود — يبقى «غير مُعرَّف» ويظهر تحذير ليحدد المستخدم الكود
+      if (prev && prev.code !== code) {
+        if (!prev.ambiguous) { prev.ambiguous = true; out.conflicts.push({ name: nm, codes: [prev.code, code] }); }
+        else { out.conflicts[out.conflicts.length - 1].codes.push(code); }
+        continue;
+      }
       if (!prev) { out.byName[k] = { code: code, name: canonical[code] }; out.names++; }
     }
   }
@@ -502,11 +507,33 @@ function summaryLoadCustomerMaster_() {
   return out;
 }
 
-// Pure: resolve one raw sender name against the master. Returns { client, code, mapped }.
-function customerMasterResolve_(master, rawName) {
+// Pure: كود الراسل جزء من بداية رقم البوليصة (حروف + 4 إلى 6 أرقام ثم رقم تسلسلي). نرجع كل كود موجود في الماستر يطابق بداية البوليصة.
+function customerCodesFromAwb_(master, awb) {
+  var m = /^([A-Za-z]+)(\d+)/.exec(summaryNormText(awb));
+  if (!m || !master || !master.byCode) return [];
+  var found = [];
+  for (var n = 4; n <= 6 && n <= m[2].length - 3; n++) {
+    var hit = master.byCode[(m[1] + m[2].substr(0, n)).toUpperCase()];
+    if (hit) found.push(hit);
+  }
+  return found;
+}
+
+// Pure: resolve one raw sender name (and the waybill, when given) against the master. Returns { client, code, mapped, ambiguous? }.
+// الأولوية لكود البوليصة (يثبت حتى لو الاسم تغيّر أو تكرر عند أكثر من كود)؛ لا يوجد دمج بين أكواد مختلفة أبداً.
+function customerMasterResolve_(master, rawName, awb) {
   var name = summaryNormText(rawName);
-  if (!name || !master || !master.ok) return { client: name, code: "", mapped: false };
-  var hit = master.byName[customerMasterKey_(name)];
+  if (!master || !master.ok) return { client: name, code: "", mapped: false };
+  var hit = name ? master.byName[customerMasterKey_(name)] : null;
+  if (awb) {
+    var cands = customerCodesFromAwb_(master, awb);
+    if (cands.length === 1) return { client: cands[0].name, code: cands[0].code, mapped: true, via: "awb" };
+    if (cands.length > 1 && hit && !hit.ambiguous) {
+      for (var i = 0; i < cands.length; i++) if (cands[i].code === hit.code) return { client: hit.name, code: hit.code, mapped: true, via: "awb" };
+    }
+  }
+  if (!name) return { client: name, code: "", mapped: false };
+  if (hit && hit.ambiguous) return { client: name, code: "", mapped: false, ambiguous: true };
   return hit ? { client: hit.name, code: hit.code, mapped: true } : { client: name, code: "", mapped: false };
 }
 
@@ -1739,7 +1766,7 @@ function getMonthDashboardSummary(sheetName, params) {
     var client = summaryNormText(summaryGetField(row, idx, "client"));
     if (!client) missingClient++;
     // ربط العميل بالكود: الاسم المعتمد لكوده يحلّ محل اسم الراسل المكتوب في الصف (يوحّد العميل لو تغيّر اسمه).
-    var clientRes = customerMasterResolve_(customerMaster, client);
+    var clientRes = customerMasterResolve_(customerMaster, client, awb);
     var clientCode = clientRes.code;
     client = clientRes.client;
     if (client && customerMaster.ok && !clientRes.mapped) unmappedClientCounts[client] = (unmappedClientCounts[client] || 0) + 1;

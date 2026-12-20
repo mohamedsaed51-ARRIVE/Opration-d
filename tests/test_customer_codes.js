@@ -4,7 +4,7 @@ const src = fs.readFileSync(__dirname + '/../Code.gs', 'utf8');
 function grab(name){ const i = src.indexOf('function ' + name + '('); assert(i >= 0, name); let d = 0, j = src.indexOf('{', i);
   for(let k = j; k < src.length; k++){ if(src[k]==='{') d++; else if(src[k]==='}'){ d--; if(!d) return src.slice(i, k+1); } } }
 const noteDecl = src.match(/var CUSTOMER_NAME_NOTE_RE_ = [^\n]*/)[0];
-const ctx = noteDecl + '\n' + ['summaryNormText','summaryNormalizeArabicForMatch_','customerMasterKey_','customerMasterBuild_','customerMasterResolve_'].map(grab).join('\n');
+const ctx = noteDecl + '\n' + ['summaryNormText','summaryNormalizeArabicForMatch_','customerMasterKey_','customerMasterBuild_','customerMasterResolve_','customerCodesFromAwb_'].map(grab).join('\n');
 const api = new Function(ctx + '\nreturn {customerMasterBuild_, customerMasterResolve_};')();
 
 const H = ['كود العميل','اسم العميل','أسماء أخرى (اختياري — افصل بينها بـ |)'];
@@ -13,10 +13,12 @@ const m = api.customerMasterBuild_([H,
   ['C200','Twear - تي وير',''],
   ['C100','Noula New',''],            // نفس الكود باسم جديد → اسم إضافي لنفس العميل، المعتمد يبقى الأول
   ['C300','HOMIFY',''],
-  ['C400','Twear - تي وير','']        // نفس الاسم بكود مختلف → تعارض يُبلَّغ عنه ولا يُستبدل
+  ['C400','Twear - تي وير','']        // نفس الاسم بكود مختلف → لا يُدمج ولا يُنسب لأي كود (يظهر تحذير)
 ]);
 assert(m.ok); assert.strictEqual(m.codes, 4);
 assert.deepStrictEqual(m.conflicts.map(c=>c.name), ['Twear - تي وير']);
+const tw = api.customerMasterResolve_(m, 'Twear - تي وير');
+assert.deepStrictEqual([tw.mapped, tw.code, tw.ambiguous], [false, '', true]);
 
 // تغيّر الاسم لا يغيّر هوية العميل
 const a = api.customerMasterResolve_(m, 'Noula - نولا'), b = api.customerMasterResolve_(m, 'Noula New'), c = api.customerMasterResolve_(m, 'نولا القديم');
@@ -35,4 +37,12 @@ const m2 = api.customerMasterBuild_([H, ['C500','دالاس',''], ['C600','Gen-V
 ['دالاس برجاء الرجوع للحسابات قبل التعامل','دالاس برجاء الرجوع ل','دالاس(برجاء الرجوع للحسابات','دالاس الرجوع للحسابات قبل التعامل'].forEach(n=>assert.strictEqual(api.customerMasterResolve_(m2, n).code,'C500', n));
 assert.strictEqual(api.customerMasterResolve_(m2, 'Gen-V برجاء الرجوع للحسابات قبل التعامل').client, 'Gen-V');
 assert.strictEqual(api.customerMasterResolve_(m2, 'اسم فيه رجوع عادي').mapped, false);
+// كود الراسل في بداية رقم البوليصة: يحسم الاسم المكرر بين كودين، ويثبت لو الاسم تغيّر، ويقبل كود بـ4 أو 5 أرقام
+const m3 = api.customerMasterBuild_([H, ['ARV0291','Wallet',''], ['AV9577','Wallet',''], ['ARV61589','Noula',''], ['AV1343','Soter - سوتير','']]);
+assert.strictEqual(api.customerMasterResolve_(m3,'Wallet','ARV029112345').code,'ARV0291');
+assert.strictEqual(api.customerMasterResolve_(m3,'Wallet','AV957711999').code,'AV9577');
+assert.strictEqual(api.customerMasterResolve_(m3,'Wallet','').ambiguous,true);
+assert.strictEqual(api.customerMasterResolve_(m3,'اسم جديد خالص','ARV6158984680').client,'Noula');
+assert.strictEqual(api.customerMasterResolve_(m3,'Soter - سوتير','AV134311999').code,'AV1343');
+assert.strictEqual(api.customerMasterResolve_(m3,'غريب','XYZ999912345').mapped,false);
 console.log('customer codes: all assertions passed');
