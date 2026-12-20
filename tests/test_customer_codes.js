@@ -3,7 +3,8 @@ const fs = require('fs'), assert = require('assert');
 const src = fs.readFileSync(__dirname + '/../Code.gs', 'utf8');
 function grab(name){ const i = src.indexOf('function ' + name + '('); assert(i >= 0, name); let d = 0, j = src.indexOf('{', i);
   for(let k = j; k < src.length; k++){ if(src[k]==='{') d++; else if(src[k]==='}'){ d--; if(!d) return src.slice(i, k+1); } } }
-const ctx = ['summaryNormText','summaryNormalizeArabicForMatch_','customerMasterKey_','customerMasterBuild_','customerMasterResolve_'].map(grab).join('\n');
+const noteDecl = src.match(/var CUSTOMER_NAME_NOTE_RE_ = [^\n]*/)[0];
+const ctx = noteDecl + '\n' + ['summaryNormText','summaryNormalizeArabicForMatch_','customerMasterKey_','customerMasterBuild_','customerMasterResolve_'].map(grab).join('\n');
 const api = new Function(ctx + '\nreturn {customerMasterBuild_, customerMasterResolve_};')();
 
 const H = ['كود العميل','اسم العميل','أسماء أخرى (اختياري — افصل بينها بـ |)'];
@@ -29,4 +30,9 @@ assert.deepStrictEqual(u, { client: 'عميل غير مسجل', code: '', mapped
 // التاب غير موجود/فاضي → لا استبدال
 assert.strictEqual(api.customerMasterBuild_([H]).ok, false);
 assert.deepStrictEqual(api.customerMasterResolve_({ok:false}, ' X '), { client: 'X', code: '', mapped: false });
+// تنبيه «برجاء الرجوع للحسابات» (بكل أشكاله المقطوعة) لا يفصل العميل عن اسمه
+const m2 = api.customerMasterBuild_([H, ['C500','دالاس',''], ['C600','Gen-V','']]);
+['دالاس برجاء الرجوع للحسابات قبل التعامل','دالاس برجاء الرجوع ل','دالاس(برجاء الرجوع للحسابات','دالاس الرجوع للحسابات قبل التعامل'].forEach(n=>assert.strictEqual(api.customerMasterResolve_(m2, n).code,'C500', n));
+assert.strictEqual(api.customerMasterResolve_(m2, 'Gen-V برجاء الرجوع للحسابات قبل التعامل').client, 'Gen-V');
+assert.strictEqual(api.customerMasterResolve_(m2, 'اسم فيه رجوع عادي').mapped, false);
 console.log('customer codes: all assertions passed');

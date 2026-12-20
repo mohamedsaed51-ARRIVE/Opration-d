@@ -444,8 +444,12 @@ var SUMMARY_COLUMN_ALIASES = {
 var CUSTOMER_MASTER = { quarter: "Q4", tab: "CUSTOMER_CODES", headers: ["كود العميل", "اسم العميل", "أسماء أخرى (اختياري — افصل بينها بـ |)"] };
 var CUSTOMER_MASTER_MEMO_ = null;
 
+// تنبيه يُلحَق أحيانًا باسم الراسل في الشيت («برجاء الرجوع للحسابات قبل التعامل» وأشكاله المقطوعة) فيجعل نفس العميل
+// يظهر باسمين (بالتنبيه ثم بدونه). يُحذف قبل المطابقة فقط؛ الاسم المخزَّن في الشيت لا يتغير.
+var CUSTOMER_NAME_NOTE_RE_ = /[\s(\-]*(?:برجاء\s+)?الرجوع\s*(?:ل|إل|الي).*$/;
 function customerMasterKey_(name) {
-  return summaryNormalizeArabicForMatch_(summaryNormText(name)).toLowerCase();
+  var n = summaryNormText(name).replace(CUSTOMER_NAME_NOTE_RE_, "").replace(/[\s(\-]+$/, "");
+  return summaryNormalizeArabicForMatch_(n).toLowerCase();
 }
 
 // Pure: builds the lookup from sheet values (header row + data rows) — testable without Apps Script.
