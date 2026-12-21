@@ -446,7 +446,7 @@ var CUSTOMER_MASTER_MEMO_ = null;
 
 // تنبيه يُلحَق أحيانًا باسم الراسل في الشيت («برجاء الرجوع للحسابات قبل التعامل» وأشكاله المقطوعة) فيجعل نفس العميل
 // يظهر باسمين (بالتنبيه ثم بدونه). يُحذف قبل المطابقة فقط؛ الاسم المخزَّن في الشيت لا يتغير.
-var CUSTOMER_NAME_NOTE_RE_ = /[\s(\-]*(?:برجاء\s+)?الرجوع\s*(?:ل|إل|الي).*$/;
+var CUSTOMER_NAME_NOTE_RE_ = /[\s(\-]*(?:برجاء\s+)?الرجوع.*$/;
 function customerMasterKey_(name) {
   var n = summaryNormText(name).replace(CUSTOMER_NAME_NOTE_RE_, "").replace(/[\s(\-]+$/, "");
   return summaryNormalizeArabicForMatch_(n).toLowerCase();

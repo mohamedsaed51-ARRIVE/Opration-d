@@ -57,4 +57,6 @@ assert.strictEqual(api.customerStripNote_('شربيني اكاديمي برجا�
 assert.strictEqual(api.customerStripNote_('Hair Tools Master (HTM) برجاء الرجوع للحسابات'),'Hair Tools Master (HTM)');
 assert.strictEqual(api.customerStripNote_('Wallet'),'Wallet');
 assert.strictEqual(api.customerMasterResolve_(api.customerMasterBuild_([H,['ARV6338','شربيني اكاديمي برجاء الرجوع للحسابات قبل التعامل','']]),'x','ARV633812345').client,'شربيني اكاديمي');
+['Ladys secrets - ليديز سيكريت برجاء الرجوع','Malaz - ملاذ برجاء الرجوع الحسابات قبل التعامل'].forEach(n=>assert(!/الرجوع/.test(api.customerStripNote_(n)), n));
+assert.strictEqual(api.customerStripNote_('Malaz - ملاذ برجاء الرجوع الحسابات قبل التعامل'),'Malaz - ملاذ');
 console.log('customer codes: all assertions passed');

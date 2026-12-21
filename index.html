@@ -6143,7 +6143,7 @@ function custYearOf(s){
   if(d && d.length && d[0].label){ const y = parseInt(String(d[0].label).slice(0,4), 10); if(!isNaN(y)) return y; }
   return new Date().getFullYear();
 }
-function custStripNote(n){ const t = String(n||'').replace(/[\s(\-]*(?:برجاء\s+)?الرجوع\s*(?:ل|إل|الي).*$/, '').replace(/[\s(\-]+$/, '').trim(); return t || String(n||'').trim(); }
+function custStripNote(n){ const t = String(n||'').replace(/[\s(\-]*(?:برجاء\s+)?الرجوع.*$/, '').replace(/[\s(\-]+$/, '').trim(); return t || String(n||'').trim(); }
 function custMapOf(s){
   const mm = new Map();
   if(!cmpHasData(s)) return mm;
