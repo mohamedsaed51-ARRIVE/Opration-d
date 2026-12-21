@@ -2599,6 +2599,33 @@ function cachedSummaryMatchesSlaConfig(cachedSummary, requestedSlaConfigKey){
   return !!cachedSummary && cachedSummary.__slaConfigKey === requestedSlaConfigKey;
 }
 
+// حالة الملخصات المحفوظة على السيرفر (طلب خفيف) — تُستخدم لمعرفة هل نسخة المتصفح أقدم من آخر Rebuild.
+let SUMMARY_STATUS_MEMO = null;
+function fetchSummaryStatusMemo(){
+  if(SUMMARY_STATUS_MEMO && (Date.now() - SUMMARY_STATUS_MEMO.at) < 60000) return SUMMARY_STATUS_MEMO.p;
+  const p = (async ()=>{
+    try{
+      const res = await fetchWithTimeout(buildAppsScriptUrl({ action:'summaryStatus' }), {cache:'no-store'}, LIST_SHEETS_TIMEOUT_MS);
+      const j = await res.json();
+      const by = {}; ((j && j.months) || []).forEach(m=>{ if(m && m.month && m.generatedAt) by[m.month] = m.generatedAt; });
+      return by;
+    }catch(e){ return null; }
+  })();
+  SUMMARY_STATUS_MEMO = { at: Date.now(), p };
+  return p;
+}
+// true لو الملخص المحفوظ على السيرفر أحدث من النسخة المخزنة في المتصفح (مثلاً بعد Rebuild). أي فشل في الفحص = لا نُلغي الكاش.
+async function cachedSummaryIsOutdated(month, cached){
+  try{
+    if(!cached || !cached.generatedAt) return false;
+    const by = await fetchSummaryStatusMemo();
+    const srv = by && by[month];
+    if(!srv) return false;
+    const a = Date.parse(srv), b = Date.parse(cached.generatedAt);
+    return !isNaN(a) && !isNaN(b) && a > b;
+  }catch(e){ return false; }
+}
+
 async function ensureMonthSummaryCached(month, opts){
   opts = opts || {};
   // FIX: bypassing THIS function's own mem/IndexedDB cache is safe and
@@ -2622,7 +2649,7 @@ async function ensureMonthSummaryCached(month, opts){
     const cachedVal = monthSummaryMemCache.get(month);
     const cachedSavedAt = monthSummaryMemCacheSavedAt.get(month);
     const slaMatches = cachedSummaryMatchesSlaConfig(cachedVal, requestedSlaConfigKey);
-    if(isUsableCachedSummary(cachedVal, month) && isCacheFresh(cachedSavedAt) && slaMatches){
+    if(isUsableCachedSummary(cachedVal, month) && isCacheFresh(cachedSavedAt) && slaMatches && !(await cachedSummaryIsOutdated(month, cachedVal))){
       console.info('[CACHE HIT]', { month, source:'memory' });
       return { summary: normalizeEmptySummary(cachedVal), fromCache: true };
     }
@@ -2632,7 +2659,7 @@ async function ensureMonthSummaryCached(month, opts){
     const cachedIdb = await loadMonthSummaryFromIDB(month);
     if(cachedIdb && cachedIdb.summary){
       const slaMatches = cachedSummaryMatchesSlaConfig(cachedIdb.summary, requestedSlaConfigKey);
-      if(isUsableCachedSummary(cachedIdb.summary, month) && isCacheFresh(cachedIdb.savedAt) && slaMatches){
+      if(isUsableCachedSummary(cachedIdb.summary, month) && isCacheFresh(cachedIdb.savedAt) && slaMatches && !(await cachedSummaryIsOutdated(month, cachedIdb.summary))){
         normalizeEmptySummary(cachedIdb.summary);
         monthSummaryMemCache.set(month, cachedIdb.summary);
         monthSummaryMemCacheSavedAt.set(month, cachedIdb.savedAt);
@@ -6116,9 +6143,24 @@ function custYearOf(s){
   if(d && d.length && d[0].label){ const y = parseInt(String(d[0].label).slice(0,4), 10); if(!isNaN(y)) return y; }
   return new Date().getFullYear();
 }
+function custStripNote(n){ const t = String(n||'').replace(/[\s(\-]*(?:برجاء\s+)?الرجوع.*$/, '').replace(/[\s(\-]+$/, '').trim(); return t || String(n||'').trim(); }
 function custMapOf(s){
   const mm = new Map();
-  if(cmpHasData(s)) (s.customerSummary||[]).forEach(r=>{ if(r && r.name && r.shipments>0) mm.set(r.name, r); });
+  if(!cmpHasData(s)) return mm;
+  // هوية العميل: الاسم المعتمد من تاب الأكواد، أو (لو غير مسجل) الكود المُستنتج من أول رقم البوليصة بشرط أن يكون مؤكداً — لا دمج بغير ذلك.
+  const inf = new Map();
+  (((s.dataQuality||{}).unmappedClients)||[]).forEach(u=>{ if(u && u.inferredSure && u.inferredCode) inf.set(u.name, u.inferredCode); });
+  (s.customerSummary||[]).forEach(r=>{
+    if(!(r && r.name && r.shipments>0)) return;
+    const base = custStripNote(r.name);   // يعرض الاسم بدون «برجاء الرجوع للحسابات…» (وبدمج النسخ القديمة التي تحمله)
+    const key = inf.has(r.name) ? 'code:'+inf.get(r.name) : base;
+    const cur = mm.get(key);
+    if(!cur){ mm.set(key, Object.assign({}, r, { name:base, names:[r.name], _top:r.shipments })); return; }
+    cur.names.push(r.name);
+    if(r.shipments > cur._top){ cur._top = r.shipments; cur.name = base; }
+    cur.shipments += r.shipments; cur.delivered = (cur.delivered||0) + (r.delivered||0);
+    if(typeof cur.deliveredShipCost === 'number' && typeof r.deliveredShipCost === 'number') cur.deliveredShipCost += r.deliveredShipCost; else cur.deliveredShipCost = undefined;
+  });
   return mm;
 }
 async function custLoadSummaries(months){
@@ -6147,20 +6189,48 @@ async function custChangeRows(mode){
   }
   const need = new Set(); pairs.forEach(p=>{ need.add(p.m); if(p.prev) need.add(p.prev); });
   const sums = await custLoadSummaries([...need]);
-  return pairs.map(({ m, prev })=>{
+  const rowsOut = pairs.map(({ m, prev })=>{
     const hasCur = cmpHasData(sums[m]), hasPrev = !!(prev && prev !== m && cmpHasData(sums[prev]));
     const cur = custMapOf(sums[m]);
     const o = { month:m, prev, hasCur, hasPrev, active:cur.size, newList:[], stoppedList:[], newShipments:0, newDelivered:0, newShipCost:0, stoppedShipments:0, stoppedDelivered:0, stoppedShipCost:0, costOk:true, prevTotal:0, year:custYearOf(sums[m]), prevYear:custYearOf(sums[prev]) };
     if(!hasCur || !hasPrev) return o;
     const pm = custMapOf(sums[prev]);
-    cur.forEach((r,n)=>{ if(!pm.has(n)) o.newList.push({ name:n, month:m, prev, shipments:r.shipments, delivered:r.delivered||0, shipCost:r.deliveredShipCost, deliveryRate:r.deliveryRate, successRate:r.successRate }); });
-    pm.forEach((r,n)=>{ o.prevTotal += r.shipments; if(!cur.has(n)) o.stoppedList.push({ name:n, month:m, prevMonth:prev, shipments:r.shipments, delivered:r.delivered||0, shipCost:r.deliveredShipCost, deliveryRate:r.deliveryRate }); });
+    cur.forEach((r,n)=>{ if(!pm.has(n)) o.newList.push({ name:r.name, month:m, prev, shipments:r.shipments, delivered:r.delivered||0, shipCost:r.deliveredShipCost, deliveryRate:r.deliveryRate, successRate:r.successRate }); });
+    pm.forEach((r,n)=>{ o.prevTotal += r.shipments; if(!cur.has(n)) o.stoppedList.push({ name:r.name, month:m, prevMonth:prev, shipments:r.shipments, delivered:r.delivered||0, shipCost:r.deliveredShipCost, deliveryRate:r.deliveryRate }); });
     o.newList.sort((a,b)=>b.shipments-a.shipments); o.stoppedList.sort((a,b)=>b.shipments-a.shipments);
     // مصاريف الشحن = تكلفة الشحن للشحنات المسلّمة (التسليم الناجح) فقط. الملخصات المحفوظة قبل هذا التعديل لا تحمل الحقل — فلا تُعرض أرقام ناقصة.
     o.newList.forEach(x=>{ o.newShipments += x.shipments; o.newDelivered += x.delivered; if(typeof x.shipCost === 'number') o.newShipCost += x.shipCost; else o.costOk = false; });
     o.stoppedList.forEach(x=>{ o.stoppedShipments += x.shipments; o.stoppedDelivered += x.delivered; if(typeof x.shipCost === 'number') o.stoppedShipCost += x.shipCost; else o.costOk = false; });
     return o;
   });
+  rowsOut.codeWarn = custCodeWarning(sums, pairs);
+  return rowsOut;
+}
+// تحذير ربط العملاء بالأكواد (تاب CUSTOMER_CODES): العميل يُعرَّف بكوده لا باسمه. أي اسم راسل غير موجود في التاب قد يظهر
+// كعميل «جديد» أو «متوقف» بالخطأ لو تغيّر اسمه، والملخص المحفوظ قبل الربط لا يحمل الأكواد أصلًا.
+function custCodeWarning(sums, pairs){
+  const months = [...new Set(pairs.flatMap(p=>[p.m, p.prev].filter(Boolean)))].filter(m=>cmpHasData(sums[m]));
+  const dqs = months.map(m=>({ m, dq:(sums[m] && sums[m].dataQuality) || null }));
+  const old = dqs.filter(x=>!x.dq || x.dq.customerMasterOk === undefined || x.dq.customerMasterOk === null).map(x=>x.m);
+  const noTab = dqs.filter(x=>x.dq && x.dq.customerMasterOk === false);
+  const unmapped = new Map();
+  const inferredOf = new Map();
+  dqs.forEach(x=>((x.dq && x.dq.unmappedClients)||[]).forEach(u=>{ unmapped.set(u.name, (unmapped.get(u.name)||0) + (u.rows||0)); if(u.inferredCode) inferredOf.set(u.name, u.inferredCode + (u.inferredSure ? '' : '؟')); }));
+  const conflicts = dqs.flatMap(x=>(x.dq && x.dq.customerMasterConflicts)||[]);
+  return { old, noTab: noTab.length ? (noTab[0].dq.customerMasterReason || 'empty') : '', unmapped:[...unmapped.entries()].sort((a,b)=>b[1]-a[1]).map(([n,c])=>[n,c,inferredOf.get(n)||'']), conflicts };
+}
+function custCodeWarnHtml(w){
+  if(!w) return '';
+  const box = (t,body)=>`<div class="card-sub" style="margin:8px 0;padding:10px 12px;border:1px solid #d97706;background:#fffbeb;border-radius:8px;color:#92400e;"><b>⚠ ${t}</b>${body?'<div style="margin-top:4px;">'+body+'</div>':''}</div>`;
+  let h = '';
+  if(w.noTab) h += box('ربط العملاء بالأكواد غير مفعّل', `تاب <b>CUSTOMER_CODES</b> غير موجود أو فاضي (${custEsc(w.noTab)}) — العملاء الجدد والمتوقفون محسوبون بالاسم. من قائمة ARRIVE Dashboard شغّل «Customer Codes: Create tab» ثم اكتب كود كل عميل.`);
+  if(w.old.length) h += box('ملخصات قديمة بدون أكواد', `الشهور (${w.old.map(m=>custEsc(monthDisplayName(m))).join('، ')}) محفوظة قبل ربط الأكواد؛ نفّذ «Rebuild ALL Summaries» لتُحسب بالكود.`);
+  if(w.unmapped.length){
+    const list = w.unmapped.slice(0,15).map(([n,c,k])=>`${custEsc(n)} (${fmtInt(c)} شحنة${k?' — كود مُستنتج '+custEsc(k):''})`).join('، ');
+    h += box(`${fmtInt(w.unmapped.length)} اسم عميل غير موجود في تاب CUSTOMER_CODES`, `هؤلاء مؤقتاً يُعرَّفون بالكود المُستنتج من أول رقم البوليصة (الكود المؤكد فقط، والذي عليه علامة ؟ غير مؤكد ويُحسب بالاسم). ثبّت كل واحد في التاب؛ أضف كل اسم بكوده (أو في عمود «أسماء أخرى» لعميل موجود): ${list}${w.unmapped.length>15?' … والباقي في صفحة جودة البيانات':''}`);
+  }
+  if(w.conflicts.length) h += box('تعارض في تاب الأكواد', `نفس الاسم مكتوب بكودين مختلفين: ${w.conflicts.slice(0,5).map(c=>custEsc(c.name)+' ('+c.codes.join(' / ')+')').join('، ')} — لم يُنسب لأي كود؛ حدّد الكود الصحيح.`);
+  return h;
 }
 function custRenderControls(ctlId, mode){
   const el = document.getElementById(ctlId); if(!el) return;
@@ -6188,6 +6258,7 @@ async function renderCustChangeTab(mode){
   if(rows && rows.needTarget){ body.innerHTML = '<div class="mgmt-empty-note">اختر «الشهر» من القائمة أعلاه (أو من قائمة الشهر أعلى الصفحة) ثم الشهر الذي تقارنه به.</div>'; sub.textContent = ''; return; }
   if(rows.length === 1 && rows[0].prev === rows[0].month){ body.innerHTML = '<div class="mgmt-empty-note">اختر شهرين مختلفين للمقارنة.</div>'; sub.textContent = ''; return; }
   CUSTCHG_LAST[mode] = rows;
+  const codeWarnHtml = custCodeWarnHtml(rows.codeWarn);
   { const pid = { new:'newcust', stopped:'stopcust', cmp:'custcmp' }[mode];
     const pdfB = document.getElementById(pid+'PdfBtn'), xB = document.getElementById(pid+'XlsxBtn');
     if(pdfB){ pdfB.disabled = false; pdfB.onclick = ()=>custExportPdf(mode); }
@@ -6209,14 +6280,14 @@ async function renderCustChangeTab(mode){
     const kp = `<div class="mgmt-mini-kpis">${kpi('عدد العملاء الجدد', fmtInt(all.length))}${kpi('شحناتهم', fmtInt(ns))}${kpi('تسليماتهم', fmtInt(nd))}${kpi('نسبة تسليمهم', pc(nd, ns))}</div>`;
     const trs = all.length ? all.map(x=>`<tr><td>${x.name}</td><td>${mdn(x.month)}</td><td>${mdn(x.prev)}</td><td>${fmtInt(x.shipments)}</td><td>${fmtInt(x.delivered)}</td><td>${fmtPct(x.deliveryRate)}</td><td>${fmtPct(x.successRate)}</td></tr>`).join('')
       : '<tr><td colspan="7" class="mgmt-empty-note">لا يوجد عملاء جدد.</td></tr>';
-    body.innerHTML = kp + tbl(['العميل','شهر البداية','قورن بشهر','شحنات الشهر','التسليمات','نسبة التسليم','نسبة الوصول'], trs) + note;
+    body.innerHTML = codeWarnHtml + kp + tbl(['العميل','شهر البداية','قورن بشهر','شحنات الشهر','التسليمات','نسبة التسليم','نسبة الوصول'], trs) + note;
   } else if(mode === 'stopped'){
     sub.textContent = 'عميل متوقف = كان له شحنات في الشهر السابق ولا توجد له أي شحنات في هذا الشهر. الأرقام هي شحناته في آخر شهر نشاط. ' + scope;
     const all = comparable.flatMap(r=>r.stoppedList.map(x=>Object.assign({ prevTotal:r.prevTotal }, x))), sd = sum('stoppedDelivered'), ss = sum('stoppedShipments');
     const kp = `<div class="mgmt-mini-kpis">${kpi('عدد العملاء المتوقفين', fmtInt(all.length))}${kpi('شحناتهم في آخر شهر نشاط', fmtInt(ss))}${kpi('تسليماتهم', fmtInt(sd))}${kpi('نسبة تسليمهم', pc(sd, ss))}</div>`;
     const trs = all.length ? all.map(x=>`<tr><td>${x.name}</td><td>${mdn(x.month)}</td><td>${mdn(x.prevMonth)}</td><td>${fmtInt(x.shipments)}</td><td>${fmtInt(x.delivered)}</td><td>${fmtPct(x.deliveryRate)}</td><td>${pc(x.shipments, x.prevTotal)}</td></tr>`).join('')
       : '<tr><td colspan="7" class="mgmt-empty-note">لا يوجد عملاء متوقفون.</td></tr>';
-    body.innerHTML = kp + tbl(['العميل','توقف في شهر','آخر شهر نشاط','شحنات آخر شهر','التسليمات','نسبة التسليم','حصته من شحنات الشهر السابق'], trs) + note;
+    body.innerHTML = codeWarnHtml + kp + tbl(['العميل','توقف في شهر','آخر شهر نشاط','شحنات آخر شهر','التسليمات','نسبة التسليم','حصته من شحنات الشهر السابق'], trs) + note;
   } else {
     sub.textContent = 'كل شهر مقارَن بالشهر السابق له: كم عميل توقف وبكم شحنة (شحناته في الشهر السابق)، وكم عميل جديد دخل وبكم شحنة.';
     const dash = '<td>—</td>';
@@ -6229,7 +6300,7 @@ async function renderCustChangeTab(mode){
     const tot = comparable.length ? `<tr class="age-total"><td>إجمالي الفترة</td><td>—</td><td>—</td><td>${cl('new',cnt('newList'),'')}</td><td>${fmtInt(sum('newShipments'))}</td><td>${fmtInt(sum('newDelivered'))}</td><td>${costAll?fmtInt(sum('newShipCost')):'—'}</td><td>${cl('stopped',cnt('stoppedList'),'')}</td><td>${fmtInt(sum('stoppedShipments'))}</td><td>${costAll?fmtInt(sum('stoppedShipCost')):'—'}</td><td>${sg(cnt('newList') - cnt('stoppedList'))}</td><td>${sg(sum('newShipments') - sum('stoppedShipments'))}</td></tr>` : '';
     const costNote = comparable.length && !costAll ? '<div class="card-sub" style="margin-top:8px;">مصاريف الشحن (—) غير متاحة لشهور محفوظة قبل إضافة هذا العمود — أعد بناء ملخص هذه الشهور من تاب الإعدادات لتظهر. المصاريف = تكلفة الشحن للشحنات المسلّمة (التسليم الناجح) فقط.</div>' : '<div class="card-sub" style="margin-top:8px;">مصاريف الشحن = مجموع «تكلفة الشحن» للشحنات المسلّمة (التسليم الناجح) فقط.</div>';
     const kp = `<div class="mgmt-mini-kpis">${kpi('عملاء فقدناهم', fmtInt(cnt('stoppedList')))}${kpi('شحنات فُقدت (مع المتوقفين)', fmtInt(sum('stoppedShipments')))}${kpi('عملاء جدد', fmtInt(cnt('newList')))}${kpi('شحنات العملاء الجدد', fmtInt(sum('newShipments')))}</div>`;
-    body.innerHTML = kp + tbl(['الشهر','مقارنةً بـ','العملاء النشطون','عملاء جدد','شحناتهم','تسليماتهم','مصاريف شحن التسليمات (جدد)','عملاء متوقفون','شحنات كانت لهم','مصاريف شحن تسليماتهم (متوقفون)','صافي العملاء','صافي الشحنات'], trs + tot) + costNote + note;
+    body.innerHTML = codeWarnHtml + kp + tbl(['الشهر','مقارنةً بـ','العملاء النشطون','عملاء جدد','شحناتهم','تسليماتهم','مصاريف شحن التسليمات (جدد)','عملاء متوقفون','شحنات كانت لهم','مصاريف شحن تسليماتهم (متوقفون)','صافي العملاء','صافي الشحنات'], trs + tot) + costNote + note;
     body.onclick = (e)=>{
       const b = e.target.closest && e.target.closest('button[data-cust-list]'); if(!b) return;
       custShowNamesModal(b.dataset.custList, b.dataset.custMonth, comparable);
@@ -7578,6 +7649,7 @@ function renderDqTabFromServer(serverSummary){
     {n:fmtInt(dq.invalidDates), l:'تواريخ استلام غير صالحة', cls: dq.invalidDates>0?'bad':'ok'},
     {n:fmtInt(dq.missingBranch), l:'صفوف بدون فرع', cls: dq.missingBranch>0?'warn':'ok'},
     {n:fmtInt(dq.missingProvince), l:'صفوف بدون محافظة', cls: dq.missingProvince>0?'warn':'ok'},
+    {n:(dq.customerMasterOk===false ? 'غير مفعّل' : dq.customerMasterOk==null ? 'يلزم إعادة البناء' : fmtInt(dq.unmappedClientsCount||0)), l:'عملاء غير موجودين في تاب CUSTOMER_CODES'+((dq.unmappedClients||[]).length?': '+dq.unmappedClients.slice(0,5).map(u=>u.name).join('، '):''), cls: (dq.customerMasterOk!==true || dq.unmappedClientsCount>0)?'warn':'ok'},
     {n:fmtInt(dq.unknownStatusCount), l:'حالات غير مصنفة (Unknown Status)', cls: dq.unknownStatusCount>0?'bad':'ok'},
     {n:fmtInt(dq.negativeCod), l:'قيم سالبة في مبلغ التحصيل', cls: dq.negativeCod>0?'warn':'ok'},
     // "Missing SLA Data" (section 10): delivered shipments with no usable
